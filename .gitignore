@@ -1,0 +1,10 @@
+.venv/
+.venv-build/
+__pycache__/
+*.pyc
+.env
+build/
+dist/
+*.log
+.DS_Store
+tests/fixtures/

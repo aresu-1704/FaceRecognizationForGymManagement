@@ -1,0 +1,224 @@
+"""Test luồng camera/đăng ký/nhận diện bằng camera giả lập (tự bỏ qua nếu thiếu ảnh mẫu)."""
+
+from __future__ import annotations
+
+import time
+import unittest
+
+from tests._qt import ensure_app
+
+from PySide6.QtCore import QEventLoop, QTimer
+
+from app.camera_worker import CameraWorker
+from app.database import Person
+from tests._helpers import load_images
+
+
+class FakeCapture:
+    def __init__(self, frames, read_delay: float = 0.0):
+        self.frames = frames
+        self.index = 0
+        self.released = False
+        self.read_delay = read_delay
+
+    def isOpened(self) -> bool:  # noqa: N802
+        return True
+
+    def read(self):
+        if self.read_delay:
+            time.sleep(self.read_delay)
+        frame = self.frames[self.index % len(self.frames)]
+        self.index += 1
+        return True, frame.copy()
+
+    def release(self) -> None:
+        self.released = True
+
+
+class CameraWorkerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ensure_app()
+        cls.images = load_images()
+        if cls.images is None:
+            raise unittest.SkipTest("Thiếu ảnh mẫu lena.jpg/messi.jpg (tests/fixtures hoặc FACEGATE_TEST_FIXTURES)")
+
+    def _run(self, worker: CameraWorker, capture, timeout: float = 12.0, after_ms: int | None = None, action=None):
+        out = {
+            "registered": [],
+            "recognized": [],
+            "failed": [],
+            "statuses": [],
+            "frames": 0,
+            "stopped": 0,
+        }
+        worker._open_capture = lambda index: capture  # noqa: SLF001 - cố tình giả lập camera
+        worker.registered.connect(lambda emb: out["registered"].append(emb))
+        worker.recognized.connect(lambda person, score, reason: out["recognized"].append((person, score, reason)))
+        worker.failed.connect(lambda message: out["failed"].append(message))
+        worker.status_changed.connect(lambda text: out["statuses"].append(text))
+        worker.frame_ready.connect(lambda _image: out.__setitem__("frames", out["frames"] + 1))
+
+        loop = QEventLoop()
+        finished_at: list[float] = []
+
+        def on_stopped():
+            out["stopped"] += 1
+            finished_at.append(time.monotonic())
+            loop.quit()
+
+        worker.stopped.connect(on_stopped)
+        safety = QTimer()
+        safety.setSingleShot(True)
+        safety.timeout.connect(loop.quit)
+        safety.start(int(timeout * 1000))
+
+        started_at = time.monotonic()
+        worker.start()
+        if after_ms is not None and action is not None:
+            QTimer.singleShot(after_ms, action)
+        loop.exec()
+        safety.stop()
+        if worker.isRunning():
+            worker.request_stop()
+        worker.wait(4000)
+        out["elapsed"] = (finished_at[0] if finished_at else time.monotonic()) - started_at
+        out["released"] = capture.released
+        out["capture"] = capture
+        return out
+
+    def _register(self, frame):
+        capture = FakeCapture([frame])
+        result = self._run(CameraWorker("register"), capture)
+        return result, capture
+
+    # ----------------------------------------------------------- đăng ký
+    def test_register_success_then_camera_off(self):
+        result, capture = self._register(self.images["lena"])
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(len(result["registered"]), 1)
+        embedding = result["registered"][0]
+        self.assertEqual(embedding.shape, (128,))
+        self.assertAlmostEqual(float((embedding * embedding).sum()), 1.0, places=4)
+        self.assertEqual(result["stopped"], 1)
+        self.assertTrue(capture.released)
+        self.assertIn("Đã quét thành công!", result["statuses"])
+        self.assertLess(result["elapsed"], 4.0)
+
+    def test_register_rejects_multiple_faces_until_cancelled(self):
+        capture = FakeCapture([self.images["group"]])
+        worker = CameraWorker("register")
+        result = self._run(worker, capture, after_ms=450, action=worker.request_stop)
+        self.assertEqual(result["registered"], [])
+        self.assertEqual(result["failed"], [])
+        self.assertTrue(any("Chỉ để một khuôn mặt" in s for s in result["statuses"]))
+        self.assertEqual(result["stopped"], 1)
+        self.assertTrue(capture.released)
+
+    def test_register_cancel_does_not_emit(self):
+        capture = FakeCapture([self.images["lena"]], read_delay=0.15)
+        worker = CameraWorker("register")
+        result = self._run(worker, capture, after_ms=150, action=worker.request_stop)
+        self.assertEqual(result["registered"], [])
+        self.assertEqual(result["failed"], [])
+        self.assertTrue(capture.released)
+        self.assertLess(result["elapsed"], 3.0)
+
+    # ----------------------------------------------------------- nhận diện
+    def test_recognize_success_closes_camera_early(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        capture = FakeCapture([self.images["lena"]])
+        worker = CameraWorker("recognize", window_sec=6.0, known_people=known, match_threshold=0.363)
+        result = self._run(worker, capture)
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(len(result["recognized"]), 1)
+        person, score, reason = result["recognized"][0]
+        self.assertIsNotNone(person)
+        self.assertEqual(person.id, 7)
+        self.assertEqual(reason, "matched")
+        self.assertGreaterEqual(score, 0.363)
+        self.assertLess(result["elapsed"], 3.0)  # không đợi hết 6 giây
+        self.assertTrue(capture.released)
+        self.assertEqual(result["stopped"], 1)
+
+    def test_recognize_unknown_face_times_out_with_no_match(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        capture = FakeCapture([self.images["messi_big"]])
+        worker = CameraWorker("recognize", window_sec=0.8, known_people=known, match_threshold=0.363)
+        result = self._run(worker, capture)
+        self.assertEqual(result["failed"], [])
+        person, score, reason = result["recognized"][0]
+        self.assertIsNone(person)
+        self.assertEqual(reason, "no_match")
+        self.assertLess(score, 0.363)
+        self.assertGreaterEqual(result["elapsed"], 0.75)
+        self.assertLess(result["elapsed"], 3.0)
+        self.assertTrue(capture.released)
+
+    def test_recognize_no_face_times_out_with_no_face(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        capture = FakeCapture([self.images["blank"]])
+        worker = CameraWorker("recognize", window_sec=0.7, known_people=known)
+        result = self._run(worker, capture)
+        person, score, reason = result["recognized"][0]
+        self.assertIsNone(person)
+        self.assertEqual(reason, "no_face")
+        self.assertGreaterEqual(result["elapsed"], 0.65)
+        self.assertTrue(capture.released)
+
+    def test_recognize_cancel_emits_nothing(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        capture = FakeCapture([self.images["blank"]])
+        worker = CameraWorker("recognize", window_sec=5.0, known_people=known)
+        result = self._run(worker, capture, after_ms=450, action=worker.request_stop)
+        self.assertEqual(result["recognized"], [])
+        self.assertEqual(result["failed"], [])
+        self.assertTrue(capture.released)
+        self.assertLess(result["elapsed"], 3.0)
+
+    # -------------------------------------------------------------- lỗi
+    def test_camera_open_failure_emits_failed_and_stopped(self):
+        worker = CameraWorker("recognize", window_sec=2.0, known_people=[])
+        worker._open_capture = lambda index: None  # noqa: SLF001
+        failed: list[str] = []
+        loop = QEventLoop()
+        worker.failed.connect(failed.append)
+        worker.stopped.connect(loop.quit)
+        QTimer.singleShot(4000, loop.quit)
+        worker.start()
+        loop.exec()
+        worker.wait(2000)
+        self.assertEqual(len(failed), 1)
+        self.assertIn("Không thể mở camera", failed[0])
+
+    def test_missing_model_emits_failed(self):
+        worker = CameraWorker("register", detector_model="/khong/co/yunet.onnx")
+        capture = FakeCapture([self.images["lena"]])
+        result = self._run(worker, capture)
+        self.assertEqual(len(result["failed"]), 1)
+        self.assertIn("Không tìm thấy model", result["failed"][0])
+        self.assertEqual(result["stopped"], 1)
+
+    # ------------------------------------------------------------ helpers
+    @classmethod
+    def _lena_emb(cls):
+        if not hasattr(cls, "_cached_lena_emb"):
+            engine = cls._engine()
+            face = max(engine.detect(cls.images["lena"]), key=lambda f: f[2] * f[3])
+            cls._cached_lena_emb = engine.embed(cls.images["lena"], face)
+        return cls._cached_lena_emb
+
+    @classmethod
+    def _engine(cls):
+        if not hasattr(cls, "_cached_engine"):
+            from app.config import SFACE_MODEL, YUNET_MODEL
+            from app.face_engine import FaceEngine
+            from app.paths import resource_dir
+
+            models = resource_dir() / "assets" / "models"
+            cls._cached_engine = FaceEngine(models / YUNET_MODEL, models / SFACE_MODEL)
+        return cls._cached_engine
+
+
+if __name__ == "__main__":
+    unittest.main()
