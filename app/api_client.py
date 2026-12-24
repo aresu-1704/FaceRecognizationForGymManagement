@@ -6,7 +6,7 @@ Hợp đồng với ứng dụng Auth API:
 - ``POST http://127.0.0.1:5088/api/verify``
   Body: ``{"name": "Nguyễn Văn An", "phone_number": "0901234567"}``
   - HTTP 200 + JSON boolean ``true``  -> tìm thấy học viên, gói còn hiệu lực.
-  - HTTP 200 + JSON boolean ``false`` -> không tìm thấy học viên / gói hết hạn.
+  - HTTP 200 + JSON boolean ``false`` -> xác thực thất bại.
   - HTTP 400/405/500 kèm ``{"error": "..."}`` -> lỗi khi xác minh.
 
 Nếu cổng 5088 đã bị chiếm, Auth API lắng nghe lần lượt ở 5089..5098. Ứng dụng
@@ -41,7 +41,7 @@ OUTCOME_VERIFIED = "verified"      # Auth API trả về true
 OUTCOME_UNVERIFIED = "unverified"  # Auth API trả về false
 OUTCOME_ERROR = "error"            # Không gọi được / lỗi HTTP / phản hồi sai
 
-UNVERIFIED_MESSAGE = "Không tìm thấy học viên hoặc gói đăng ký đã hết hạn."
+UNVERIFIED_MESSAGE = "Xác thực thất bại."
 
 _HTTP_FALLBACK_MESSAGES: dict[int, str] = {
     400: "Yêu cầu không hợp lệ.",

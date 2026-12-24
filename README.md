@@ -22,7 +22,7 @@ tiếng Việt viết bằng PySide6, dữ liệu lưu trong SQLite.
 
 | Trang | Chức năng |
 |---|---|
-| **Nhận diện** | **Camera ở phía trên** (chiếm toàn bộ chiều ngang); phía dưới là hàng ngang gồm thẻ **KÍCH HOẠT** (trạng thái phiên, nút **Kích hoạt nhận diện**, nút **Hủy phiên quét**) bên trái và thẻ **KẾT QUẢ** (pill kết quả, avatar, họ tên/SĐT/độ khớp hoặc mô tả lỗi) bên phải. Không còn ô thông tin API trên màn hình chính. Bấm **Kích hoạt nhận diện** (hoặc `F9`) để mở camera quét tối đa 10 giây (chỉnh được trong Cài đặt). Khuôn mặt khớp 2 frame liên tiếp → xác nhận sớm, tắt camera ngay và tự gọi Auth API cùng máy `POST /api/verify` với `{name, phone_number}`. Auth API trả `true` → **Xác thực thành công** (pill *Xác thực thành công*, hiện họ tên, SĐT, độ khớp); trả `false` → **Xác thực thất bại** – *Không tìm thấy học viên hoặc gói đăng ký đã hết hạn.* (pill *Không hợp lệ*); lỗi kết nối / HTTP / phản hồi sai → **Không xác thực được** kèm chi tiết (pill *Lỗi*). Hết giờ mà không có mặt / không khớp → **Xác thực thất bại** – *Vui lòng thử lại.* (pill *Thất bại*) và **không** gọi Auth API. Nút **Hủy** (`Esc`) dừng phiên, không gọi Auth API. Góc trên phải có nút **Màn hình phụ** để chọn/tắt màn hình LCD xuất camera (không cần admin, lưu ngay). |
+| **Nhận diện** | **Camera ở phía trên** (chiếm toàn bộ chiều ngang); phía dưới là hàng ngang gồm thẻ **KÍCH HOẠT** (trạng thái phiên, nút **Kích hoạt nhận diện**, nút **Hủy phiên quét**) bên trái và thẻ **KẾT QUẢ** (pill kết quả, avatar, họ tên/SĐT/độ khớp hoặc mô tả lỗi) bên phải. Không còn ô thông tin API trên màn hình chính. Bấm **Kích hoạt nhận diện** (hoặc `F9`) để mở camera quét tối đa 10 giây (chỉnh được trong Cài đặt). Khuôn mặt khớp 2 frame liên tiếp → xác nhận sớm, tắt camera ngay và tự gọi Auth API cùng máy `POST /api/verify` với `{name, phone_number}`. Auth API trả `true` → **Xác thực thành công** (pill *Xác thực thành công*, hiện họ tên, SĐT, độ khớp); trả `false` → **Xác thực thất bại** (pill *Không hợp lệ*); lỗi kết nối / HTTP / phản hồi sai → **Không xác thực được** kèm chi tiết (pill *Lỗi*). Không khớp dữ liệu sinh trắc hoặc CSDL trống → **Người dùng không tồn tại** (pill *Không tồn tại*); hết giờ không có mặt / lỗi camera → **Xác thực thất bại** – *Vui lòng thử lại.* (pill *Thất bại*), tất cả đều **không** gọi Auth API. Nút **Hủy** (`Esc`) dừng phiên, không gọi Auth API. Góc trên phải có nút **Màn hình phụ** để chọn/tắt màn hình LCD xuất camera (không cần admin, lưu ngay). |
 | **Thêm người** | Nhập họ tên + SĐT → quét 1 khuôn mặt duy nhất (rộng ≥ 120 px, ổn định 6 frame) → lưu hồ sơ → tắt camera. Có kiểm tra dữ liệu nhập, chặn trùng số điện thoại, cho hủy giữa chừng. |
 | **Danh sách** *(chỉ admin)* | **Ẩn khỏi sidebar khi chưa đăng nhập** (nếu gọi thẳng vẫn yêu cầu đăng nhập quản trị). Xem/tìm kiếm người dùng (không phân biệt hoa thường & dấu tiếng Việt), xóa người dùng (có xác nhận). |
 | **Nhật ký** | Lịch sử đăng ký & nhận diện (tối đa 200 sự kiện gần nhất): thời gian, hoạt động, kết quả, họ tên, SĐT, độ khớp, trạng thái gọi Auth API (*Hợp lệ* / *Không hợp lệ* / *Lỗi API* / *Đang gọi…*; `—` nếu không gọi API). Có thể xóa nhật ký. |
@@ -215,9 +215,10 @@ Không có cấu hình URL/header/timeout trong ứng dụng hay in `config.json
 | Phản hồi Auth API | Ý nghĩa | Kết luận trên giao diện chính & màn hình phụ (thẻ **KẾT QUẢ**) | Nhật ký (`api_status`) |
 |---|---|---|---|
 | HTTP 200, body `true` | Tìm thấy học viên theo `phone_number` và gói còn hiệu lực | **Xác thực thành công** – họ tên · SĐT · độ khớp (pill *Xác thực thành công*) | `success` |
-| HTTP 200, body `false` | Không tìm thấy học viên hoặc gói đã hết hạn | **Xác thực thất bại** – *Không tìm thấy học viên hoặc gói đăng ký đã hết hạn.* (pill *Không hợp lệ*) | `rejected` (kết quả sự kiện: Thất bại) |
+| HTTP 200, body `false` | Auth API từ chối xác thực | **Xác thực thất bại** (pill *Không hợp lệ*) | `rejected` (kết quả sự kiện: Thất bại) |
 | Lỗi kết nối / quá thời gian chờ / HTTP 400, 405, 500… / HTTP 200 nhưng body không phải `true`/`false` | Không xác thực được | **Không xác thực được** – kèm chi tiết lỗi (cổng, HTTP status, thông báo `error`/`detail`) (pill *Lỗi*) | `failed` (kết quả sự kiện: Thất bại) |
-| Không gọi Auth API (không nhận diện được khuôn mặt) | Lỗi cục bộ | **Xác thực thất bại** – *Vui lòng thử lại.* (pill *Thất bại*) | `—` (NULL) |
+| Không gọi Auth API (không khớp dữ liệu sinh trắc / CSDL trống) | Không có trong dữ liệu sinh trắc cục bộ | **Người dùng không tồn tại** (pill *Không tồn tại*) | `—` (NULL) |
+| Không gọi Auth API (không thấy khuôn mặt / lỗi camera) | Lỗi cục bộ | **Xác thực thất bại** – *Vui lòng thử lại.* (pill *Thất bại*) | `—` (NULL) |
 | Người dùng bấm **Hủy** / `Esc` | Hủy phiên | **Đã hủy phiên quét** – *Không có dữ liệu nào được gửi đi.* (pill *Đã hủy*) | `—` (NULL) |
 
 - Body HTTP 200 phải là JSON boolean (`true`/`false`) — `{"ok": true}`, `"true"`, `1`… đều bị coi là
@@ -239,9 +240,7 @@ Không có cấu hình URL/header/timeout trong ứng dụng hay in `config.json
   - `camera_error` – không mở được camera / camera đã dừng bất ngờ;
   - `empty_database` – CSDL chưa có người nào (không mở camera, báo lỗi ngay);
   - người dùng bấm **Hủy** / `Esc` giữa phiên quét.
-- Với các lỗi cục bộ trên, ứng dụng báo **Xác thực thất bại** kèm lý do và **Vui lòng thử lại.**,
-  đồng thời ghi Nhật ký với API = *Bỏ qua* (pill *Thất bại*); khi bấm **Hủy** thì thẻ Kết quả hiện
-  *Đã hủy phiên quét* (pill *Đã hủy*).
+- Với các lỗi cục bộ trên: `no_match` / `empty_database` báo **Người dùng không tồn tại** (pill *Không tồn tại*); `no_face` / `camera_error` báo **Xác thực thất bại** kèm lý do và **Vui lòng thử lại.** (pill *Thất bại*), đồng thời ghi Nhật ký không gọi API; khi bấm **Hủy** thì thẻ Kết quả hiện *Đã hủy phiên quét* (pill *Đã hủy*).
 
 ### Nhật ký gọi API (chỉ admin)
 
@@ -271,7 +270,8 @@ Dùng khi bạn đặt một màn hình LCD 7 inch rời cạnh camera để ng�
      - *Sẵn sàng* – chờ tín hiệu;
      - *Đang xác thực…* / *Đang quét khuôn mặt…* – khi camera đang mở;
      - **Xác thực thành công** – kèm họ tên · SĐT;
-     - **Xác thực thất bại** – kèm *Vui lòng thử lại.* (lỗi cục bộ) hoặc *Không tìm thấy học viên hoặc gói đăng ký đã hết hạn.* (Auth API trả `false`);
+     - **Người dùng không tồn tại** – kèm *Không có trong dữ liệu sinh trắc.* / *Chưa có dữ liệu sinh trắc trong ứng dụng.* (không khớp CSDL cục bộ hoặc CSDL trống);
+     - **Xác thực thất bại** – khi Auth API trả `false`, hoặc kèm *Vui lòng thử lại.* (không thấy mặt / lỗi camera);
      - **Không xác thực được** – kèm chi tiết lỗi (không tìm thấy Auth API, quá thời gian chờ, HTTP 400/405/500…, phản hồi sai định dạng).
 3. Sau khi quét xong, màn hình phụ giữ lại khung hình cuối (có khung nhận diện) và thanh kết quả cho đến
    lần quét kế tiếp. Khi đăng ký người mới hoặc hủy quét, màn hình phụ trở về *Sẵn sàng*.
@@ -380,8 +380,8 @@ Vào **Cài đặt → DỮ LIỆU SINH TRẮC → THƯ MỤC LƯU DỮ LIỆU S
 |---|---|
 | “Không thể mở camera (index 0)…” | Kiểm tra camera đã cắm/bật, không bị Zoom/Teams/trình duyệt chiếm dụng; cấp quyền Camera cho ứng dụng (Windows Settings → Privacy → Camera); thử đổi chỉ số camera trong Cài đặt (1, 2…). |
 | Báo **“Không xác thực được”** | Ứng dụng không dò thấy GymManagement Auth API hoặc API trả lỗi. Kiểm tra ứng dụng Auth API đã chạy và đang nghe trong `127.0.0.1:5088–5098`; thử mở `http://127.0.0.1:5088/api/health` (hoặc cổng tương ứng) phải trả `{"status":"ok","service":"GymManagement Auth API",...}`. Xem chi tiết lỗi ở thẻ **KẾT QUẢ** trên trang **Nhận diện**, pill API ở trang **Nhật ký** hoặc **Cài đặt → Nhật ký gọi API** (cột Chi tiết). |
-| Báo **“Xác thực thất bại – Không tìm thấy học viên hoặc gói đăng ký đã hết hạn.”** | Khuôn mặt đã khớp dữ liệu cục bộ nhưng Auth API trả về `false`: không tìm thấy học viên theo `phone_number` hoặc gói đăng ký đã hết hạn (ngày hết hạn < hôm nay). Kiểm tra họ tên/SĐT của học viên và hạn gói trong CSDL của Auth API. |
-| Nhận diện hay báo **“Xác thực thất bại – Khuôn mặt không khớp…”** | Đăng ký lại ở nơi đủ sáng, mặt nhìn thẳng; hoặc giảm nhẹ ngưỡng khớp trong Cài đặt (không nên giảm quá thấp để tránh nhầm người). |
+| Báo **“Xác thực thất bại”** (pill *Không hợp lệ*) | Khuôn mặt đã khớp dữ liệu cục bộ nhưng Auth API trả về `false`. Kiểm tra họ tên/SĐT của học viên và trạng thái gói đăng ký trong CSDL của Auth API. |
+| Nhận diện hay báo **“Người dùng không tồn tại”** | Khuôn mặt không có trong dữ liệu sinh trắc cục bộ (hoặc chưa có người nào được đăng ký). Đăng ký người dùng mới, hoặc đăng ký lại ở nơi đủ sáng, mặt nhìn thẳng; có thể giảm nhẹ ngưỡng khớp trong Cài đặt (không nên giảm quá thấp để tránh nhầm người). |
 | Không thấy màn hình phụ | Bấm nút **Màn hình phụ** ở góc trên phải trang **Nhận diện** → bấm **Làm mới** → chọn màn hình LCD (không phải “màn hình chính”) → **Áp dụng** (không cần đăng nhập admin). Hoặc vào **Cài đặt → Màn hình phụ** (cần admin) → chọn → **Lưu cài đặt**. Kiểm tra màn hình đang ở chế độ *Extended* (mở rộng), không phải *Duplicate* trong Windows Display Settings. |
 | Không thấy **Danh sách** / **Cài đặt** trên sidebar | Hai mục này bị ẩn khi chưa đăng nhập. Bấm **Đăng nhập quản trị** ở thẻ **QUẢN TRỊ** cuối sidebar và nhập `admin` / `010605`; sau khi đăng nhập hai mục sẽ hiện ra. Nếu đang ở trong trang quản trị mà bấm **Đăng xuất**, ứng dụng quay về **Nhận diện** và ẩn lại hai mục. |
 | Shortcut ngoài Desktop bị mất/trắng icon | Chạy lại `install_windows.bat` (hoặc `powershell -ExecutionPolicy Bypass -File tools\create_windows_shortcut.ps1 -ExePath "<đường dẫn>\FaceGate.exe"`) để tạo lại shortcut có `IconLocation = "<exe>,0"`. Không copy `FaceGate.exe` ra chỗ khác mà giữ shortcut cũ trỏ tới đường dẫn cũ; nếu đã di chuyển file, tạo shortcut mới trỏ tới vị trí mới. Trên Windows, có thể xóa cache icon Explorer (`ie4uinit.exe -show`) nếu icon cũ còn lưu. |

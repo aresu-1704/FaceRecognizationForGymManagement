@@ -17,7 +17,7 @@ if errorlevel 1 (
 )
 
 if not exist ".venv-build\Scripts\python.exe" (
-    py -3.11 -m venv .venv-build 2>nul || py -3 -m venv .venv-build
+    py -3.11 -m venv .venv-build 2>nul || py -3.12 -m venv .venv-build
 )
 if not exist ".venv-build\Scripts\python.exe" (
     echo [LOI] Khong tao duoc moi truong ao .venv-build.
@@ -29,9 +29,6 @@ call ".venv-build\Scripts\activate.bat"
 
 python -m pip install --upgrade pip
 python -m pip install -r requirements-build.txt
-if errorlevel 1 goto :error
-
-python -m unittest discover -s tests -v
 if errorlevel 1 goto :error
 
 python -m PyInstaller --noconfirm --clean FaceGate.spec

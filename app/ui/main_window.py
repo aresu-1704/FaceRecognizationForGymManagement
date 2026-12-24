@@ -512,6 +512,10 @@ class MainWindow(QMainWindow):
         if self._secondary_attached():
             self._secondary.set_failed("Vui lòng thử lại.")
 
+    def _secondary_not_found(self, detail: str = "Không có trong dữ liệu sinh trắc.") -> None:
+        if self._secondary_attached():
+            self._secondary.set_not_found(detail)
+
     def _secondary_unverified(self) -> None:
         if self._secondary_attached():
             self._secondary.set_unverified()
@@ -682,9 +686,11 @@ class MainWindow(QMainWindow):
 
         - Nhận diện được người: ghi sự kiện ở trạng thái đang gọi Auth API, gửi
           ``POST /api/verify`` ở thread nền; UI chỉ báo kết quả khi API trả lời.
-        - Không nhận diện được (no_face / no_match / camera_error /
-          empty_database): báo "Xác thực thất bại" + "Vui lòng thử lại." và
-          KHÔNG gọi Auth API (API cần họ tên + SĐT mới xác thực được).
+        - Không nhận diện được:
+          - ``no_match`` / ``empty_database``: báo "Người dùng không tồn tại"
+            (không có trong dữ liệu sinh trắc của ứng dụng).
+          - ``no_face`` / ``camera_error``: báo "Xác thực thất bại" + "Vui lòng thử lại."
+          Cả hai đều KHÔNG gọi Auth API (API cần họ tên + SĐT mới xác thực được).
         """
         self._auth_seq += 1
         seq = self._auth_seq
@@ -692,8 +698,15 @@ class MainWindow(QMainWindow):
 
         if person is None:
             title, detail = self._error_display(reason, confidence, self._camera_error_detail, window)
-            self.recognize_page.set_result_error(title, detail)
-            self._secondary_failed()
+            if reason == "no_match":
+                self.recognize_page.set_result_error(title, detail, pill_text="Không tồn tại")
+                self._secondary_not_found("Không có trong dữ liệu sinh trắc.")
+            elif reason == "empty_database":
+                self.recognize_page.set_result_error(title, detail, pill_text="Không tồn tại")
+                self._secondary_not_found("Chưa có dữ liệu sinh trắc trong ứng dụng.")
+            else:
+                self.recognize_page.set_result_error(title, detail)
+                self._secondary_failed()
             conf_value = round(float(confidence), 4) if confidence and confidence > 0 else None
             event_id = self._try_add_event(
                 action="recognize",
@@ -741,16 +754,16 @@ class MainWindow(QMainWindow):
                 else ""
             )
             return (
-                "Xác thực thất bại",
-                f"Khuôn mặt không khớp dữ liệu đã đăng ký{extra}. Vui lòng thử lại.",
+                "Người dùng không tồn tại",
+                f"Khuôn mặt không có trong dữ liệu sinh trắc{extra}. Vui lòng thử lại.",
             )
         if reason == "camera_error":
             base = camera_detail or "Không thể sử dụng camera."
             return ("Xác thực thất bại", f"{base} Vui lòng thử lại.")
         if reason == "empty_database":
             return (
-                "Xác thực thất bại",
-                "Chưa có dữ liệu khuôn mặt. Vui lòng thử lại.",
+                "Người dùng không tồn tại",
+                "Chưa có dữ liệu sinh trắc trong ứng dụng. Vui lòng thử lại.",
             )
         base = camera_detail or "Đã xảy ra lỗi khi nhận diện."
         return ("Xác thực thất bại", f"{base} Vui lòng thử lại.")

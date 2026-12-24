@@ -331,17 +331,17 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(w._state, "idle")
         self.assertIsNone(w._worker)
         self.assertEqual(calls, [])
-        self.assertEqual(w.recognize_page.result_title.text(), "Xác thực thất bại")
-        self.assertIn("Chưa có dữ liệu khuôn mặt", w.recognize_page.result_sub.text())
+        self.assertEqual(w.recognize_page.result_title.text(), "Người dùng không tồn tại")
+        self.assertIn("Chưa có dữ liệu sinh trắc", w.recognize_page.result_sub.text())
         self.assertIn("Vui lòng thử lại", w.recognize_page.result_sub.text())
-        self.assertEqual(w.recognize_page.result_pill.text(), "Thất bại")
+        self.assertEqual(w.recognize_page.result_pill.text(), "Không tồn tại")
 
         events = w.db.list_events()
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].action, "recognize")
         self.assertEqual(events[0].result, "error")
         self.assertIsNone(events[0].api_status)
-        self.assertIn("Chưa có dữ liệu khuôn mặt", events[0].detail)
+        self.assertIn("Chưa có dữ liệu sinh trắc", events[0].detail)
         self.assertIn("Vui lòng thử lại", events[0].detail)
         self.assertEqual(w.db.list_api_events(), [])
 
@@ -806,12 +806,15 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(w._applied_screen_key, key)
         self.assertTrue(w._secondary.isVisible())
 
-        # Chưa có dữ liệu khuôn mặt -> cả 2 màn hình báo "Xác thực thất bại"
+        # Chưa có dữ liệu sinh trắc -> cả 2 màn hình báo "Người dùng không tồn tại"
         w.trigger_recognition()
         self._flush()
-        self.assertEqual(w.recognize_page.result_title.text(), "Xác thực thất bại")
-        self.assertEqual(w._secondary.title_label.text(), "Xác thực thất bại")
-        self.assertEqual(w._secondary.detail_label.text(), "Vui lòng thử lại.")
+        self.assertEqual(w.recognize_page.result_title.text(), "Người dùng không tồn tại")
+        self.assertEqual(w._secondary.title_label.text(), "Người dùng không tồn tại")
+        self.assertEqual(
+            w._secondary.detail_label.text(),
+            "Chưa có dữ liệu sinh trắc trong ứng dụng.",
+        )
 
         # Chọn Tắt -> tháo màn hình phụ
         w.config.secondary_screen = ""
@@ -870,7 +873,7 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(event.api_detail, "127.0.0.1:5088 · HTTP 200 · true")
         self.assertIn("Xác thực thành công", event.detail)
 
-        # B3: Auth API trả về false -> không tìm thấy học viên hoặc gói hết hạn
+        # B3: Auth API trả về false -> báo xác thực thất bại (không báo không tồn tại / hết hạn)
         w._handle_recognition_result(person, 0.9, "matched")
         eid_false, seq_false = calls[-1]["event_id"], calls[-1]["seq"]
         w._on_api_done(
@@ -880,17 +883,14 @@ class GuiSmokeTests(unittest.TestCase):
         )
         self._flush()
         self.assertEqual(w.recognize_page.result_title.text(), "Xác thực thất bại")
-        self.assertEqual(
-            w.recognize_page.result_sub.text(),
-            "Không tìm thấy học viên hoặc gói đăng ký đã hết hạn.",
-        )
+        self.assertEqual(w.recognize_page.result_sub.text(), "")
         self.assertEqual(w.recognize_page.result_pill.text(), "Không hợp lệ")
         self.assertEqual(w._secondary.title_label.text(), "Xác thực thất bại")
-        self.assertIn("Không tìm thấy học viên", w._secondary.detail_label.text())
+        self.assertEqual(w._secondary.detail_label.text(), "")
         event = w.db.list_events()[0]
         self.assertEqual(event.api_status, "rejected")
         self.assertEqual(event.result, "error")
-        self.assertIn("Không tìm thấy học viên", event.detail)
+        self.assertEqual(event.detail, "Xác thực thất bại.")
 
         # B4: lỗi gọi Auth API (không tìm thấy server / HTTP 500 / timeout)
         w._handle_recognition_result(person, 0.91, "matched")
@@ -955,22 +955,36 @@ class GuiSmokeTests(unittest.TestCase):
         w._handle_recognition_result(None, 0.25, "no_match")
         self._flush()
         self.assertEqual(calls, [])
-        self.assertEqual(w.recognize_page.result_title.text(), "Xác thực thất bại")
+        self.assertEqual(w.recognize_page.result_title.text(), "Người dùng không tồn tại")
         self.assertIn("Vui lòng thử lại", w.recognize_page.result_sub.text())
-        self.assertIn("không khớp", w.recognize_page.result_sub.text())
-        self.assertEqual(w.recognize_page.result_pill.text(), "Thất bại")
-        self.assertEqual(w._secondary.title_label.text(), "Xác thực thất bại")
-        self.assertEqual(w._secondary.detail_label.text(), "Vui lòng thử lại.")
+        self.assertIn("dữ liệu sinh trắc", w.recognize_page.result_sub.text())
+        self.assertEqual(w.recognize_page.result_pill.text(), "Không tồn tại")
+        self.assertEqual(w._secondary.title_label.text(), "Người dùng không tồn tại")
+        self.assertEqual(w._secondary.detail_label.text(), "Không có trong dữ liệu sinh trắc.")
         event = w.db.list_events()[0]
         self.assertEqual(event.result, "error")
         self.assertIsNone(event.api_status)
         self.assertEqual(w.db.list_api_events(), [])
 
-        # no_face / camera_error / empty_database đều dùng thông điệp "Xác thực thất bại … thử lại"
+        # empty_database báo "Người dùng không tồn tại"
+        w._handle_recognition_result(None, 0.0, "empty_database")
+        self._flush()
+        self.assertEqual(calls, [])
+        self.assertEqual(w.recognize_page.result_title.text(), "Người dùng không tồn tại")
+        self.assertIn("Chưa có dữ liệu sinh trắc", w.recognize_page.result_sub.text())
+        self.assertIn("Vui lòng thử lại", w.recognize_page.result_sub.text())
+        self.assertEqual(w.recognize_page.result_pill.text(), "Không tồn tại")
+        self.assertEqual(w._secondary.title_label.text(), "Người dùng không tồn tại")
+        self.assertEqual(
+            w._secondary.detail_label.text(),
+            "Chưa có dữ liệu sinh trắc trong ứng dụng.",
+        )
+        self.assertIsNone(w.db.list_events()[0].api_status)
+
+        # no_face / camera_error dùng thông điệp "Xác thực thất bại … thử lại"
         for reason, detail, needle in (
             ("no_face", "", "Không phát hiện khuôn mặt"),
             ("camera_error", "Không mở được camera.", "Không mở được camera"),
-            ("empty_database", "", "Chưa có dữ liệu khuôn mặt"),
         ):
             with self.subTest(reason=reason):
                 w._camera_error_detail = detail

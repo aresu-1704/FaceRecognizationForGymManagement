@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.api_client import UNVERIFIED_MESSAGE
 from app.assets import app_icon
 from app.ui.widgets import Avatar, CameraView
 
@@ -329,9 +328,13 @@ class SecondaryDisplayWindow(QWidget):
     def set_failed(self, detail: str = "Vui lòng thử lại.") -> None:
         self._set_state("failed", "✕", "error", "Xác thực thất bại", detail)
 
+    def set_not_found(self, detail: str = "Không có trong dữ liệu sinh trắc.") -> None:
+        """Không tìm thấy khuôn mặt trong dữ liệu sinh trắc của ứng dụng."""
+        self._set_state("failed", "✕", "error", "Người dùng không tồn tại", detail)
+
     def set_unverified(self) -> None:
-        """Auth API trả về false: không tìm thấy học viên hoặc gói đã hết hạn."""
-        self._set_state("expired", "✕", "error", "Xác thực thất bại", UNVERIFIED_MESSAGE)
+        """Auth API trả về false: xác thực thất bại."""
+        self._set_state("failed", "✕", "error", "Xác thực thất bại", "")
 
     def set_api_error(self, detail: str = "") -> None:
         """Không gọi được Auth API / lỗi HTTP / phản hồi sai định dạng."""

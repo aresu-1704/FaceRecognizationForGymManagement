@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.api_client import UNVERIFIED_MESSAGE
 from app.ui.secondary_window import screen_key_display
 from app.ui.theme import ACCENT, MUTED, WARNING
 from app.ui.widgets import (
@@ -272,8 +271,8 @@ class RecognizePage(QWidget):
         self.result_pill.set_state(pill_text, "error")
 
     def set_result_unverified(self) -> None:
-        """Auth API trả về ``false``: không tìm thấy học viên hoặc gói đã hết hạn."""
-        self.set_result_error("Xác thực thất bại", UNVERIFIED_MESSAGE, pill_text="Không hợp lệ")
+        """Auth API trả về ``false``: xác thực thất bại."""
+        self.set_result_error("Xác thực thất bại", "", pill_text="Không hợp lệ")
 
     def set_result_api_error(self, detail: str) -> None:
         """Không gọi được Auth API / lỗi HTTP / phản hồi sai định dạng."""
