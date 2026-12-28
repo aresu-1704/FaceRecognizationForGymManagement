@@ -1,4 +1,4 @@
-"""Trang "Cài đặt": Auth API tự động + nhật ký gọi API, camera, màn hình phụ, dữ liệu."""
+"""Trang "Cài đặt": Auth API tự động + nhật ký gọi API, camera, dữ liệu."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
-    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
@@ -18,7 +17,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QTableWidget,
@@ -39,7 +37,6 @@ from app.api_client import (
 from app.config import AppConfig, validate_config_form
 from app.database import Event
 from app.ui.log_page import api_pill_info, centered_cell
-from app.ui.secondary_window import populate_screen_combo
 from app.ui.theme import MUTED
 from app.ui.widgets import Card, EmptyState, Pill, make_label, page_header
 from app.utils import format_timestamp
@@ -182,31 +179,10 @@ class SettingsPage(QWidget):
         cam_row = QHBoxLayout()
         cam_row.setSpacing(16)
         cam_row.addWidget(_field("CHỈ SỐ CAMERA", self.camera_spin), 1)
-        cam_row.addWidget(_field("THỜI GIAN MỞ CAMERA", self.window_spin), 1)
+        cam_row.addWidget(_field("THỜI GIAN CHỜ KHUÔN MẶT LẠ", self.window_spin), 1)
         cam_row.addWidget(_field("NGƯỠNG KHỚP KHUÔN MẶT", self.threshold_spin), 1)
         cam_lay.addLayout(cam_row)
         col.addWidget(cam_card)
-
-        # ----------------------------------------------------- Card màn hình phụ
-        screen_card = Card()
-        s_lay = QVBoxLayout(screen_card)
-        s_lay.setContentsMargins(20, 12, 20, 12)
-        s_lay.setSpacing(8)
-        s_lay.addWidget(make_label("MÀN HÌNH PHỤ", "section"))
-
-        self.screen_combo = QComboBox()
-        self.screen_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.refresh_screens_btn = QPushButton("Làm mới")
-        self.refresh_screens_btn.setObjectName("ghost")
-        self.refresh_screens_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        screen_box = QWidget()
-        screen_row = QHBoxLayout(screen_box)
-        screen_row.setContentsMargins(0, 0, 0, 0)
-        screen_row.setSpacing(10)
-        screen_row.addWidget(self.screen_combo, 1)
-        screen_row.addWidget(self.refresh_screens_btn, 0)
-        s_lay.addWidget(_field("HIỂN THỊ CAMERA TRÊN MÀN HÌNH", screen_box))
-        col.addWidget(screen_card)
 
         # ----------------------------------------------------------- Card dữ liệu
         data_card = Card()
@@ -267,9 +243,7 @@ class SettingsPage(QWidget):
         self.save_btn.clicked.connect(self._on_save)
         self.choose_dir_btn.clicked.connect(self._on_choose_dir)
         self.open_dir_btn.clicked.connect(lambda: self.open_data_dir_requested.emit())
-        self.refresh_screens_btn.clicked.connect(self._on_refresh_screens)
         self.refresh_api_btn.clicked.connect(lambda: self.refresh_api_log_requested.emit())
-        self.screen_combo.currentIndexChanged.connect(self._clear_feedback)
         self.storage_edit.textChanged.connect(self._clear_feedback)
         for widget in (self.camera_spin, self.window_spin, self.threshold_spin):
             widget.valueChanged.connect(self._clear_feedback)
@@ -291,15 +265,6 @@ class SettingsPage(QWidget):
         )
         if chosen:
             self.storage_edit.setText(chosen)
-
-    # -------------------------------------------------------------- màn hình phụ
-    def _populate_screens(self, selected: str) -> None:
-        populate_screen_combo(self.screen_combo, selected)
-
-    def _on_refresh_screens(self) -> None:
-        current = self.screen_combo.currentData() or ""
-        self._populate_screens(current)
-        self._clear_feedback()
 
     # ------------------------------------------------------- nhật ký gọi API
     def set_api_events(self, events: list[Event]) -> None:
@@ -362,7 +327,6 @@ class SettingsPage(QWidget):
         self.camera_spin.setValue(cfg.camera_index)
         self.window_spin.setValue(cfg.recognition_window_sec)
         self.threshold_spin.setValue(cfg.match_threshold)
-        self._populate_screens(cfg.secondary_screen)
         self.storage_edit.setText(str(storage_dir))
         self.set_feedback("", True)
         self._clear_feedback()
@@ -380,7 +344,6 @@ class SettingsPage(QWidget):
             camera_index=int(self.camera_spin.value()),
             window_sec=float(self.window_spin.value()),
             threshold=float(self.threshold_spin.value()),
-            secondary_screen=self.screen_combo.currentData() or "",
             storage_dir=self.storage_edit.text().strip(),
         )
         if error or cfg is None:

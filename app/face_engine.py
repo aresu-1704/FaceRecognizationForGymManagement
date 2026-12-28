@@ -108,8 +108,14 @@ class FaceEngine:
             raise FaceEngineError("Không trích xuất được đặc trưng khuôn mặt.")
         return vector / norm
 
-    def best_match(self, query: np.ndarray, known: Sequence[object]) -> tuple[object | None, float]:
+    def best_match(
+        self,
+        query: np.ndarray,
+        known: Sequence[object],
+        match_threshold: float | None = None,
+    ) -> tuple[object | None, float]:
         """So khớp cosine với danh sách Person; trả về (person khớp nhất | None, điểm số)."""
+        threshold = self.match_threshold if match_threshold is None else float(match_threshold)
         if not known:
             return None, 0.0
         query_vec = np.asarray(query, dtype=np.float32).reshape(-1)
@@ -135,6 +141,6 @@ class FaceEngine:
         sims = matrix @ query_vec
         idx = int(np.argmax(sims))
         score = float(sims[idx])
-        if score >= self.match_threshold:
+        if score >= threshold:
             return valid[idx], score
         return None, score

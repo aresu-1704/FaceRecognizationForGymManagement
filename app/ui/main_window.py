@@ -1,4 +1,4 @@
-"""Cửa sổ chính: sidebar điều hướng + điều phối camera, CSDL, API và các trang."""
+"""Cửa sổ chính: sidebar điều hướng + điều phối camera liên tục, CSDL, API và các trang."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -30,7 +30,7 @@ from app.api_client import (
 )
 from app.assets import app_icon, load_pixmap
 from app.auth import verify_admin_credentials
-from app.camera_worker import CameraWorker
+from app.camera_worker import LiveCameraWorker
 from app.config import AppConfig, load_config, save_config
 from app.database import Database, DuplicatePhoneError, Person, copy_database
 from app.paths import DB_FILENAME, config_path, data_dir, resolve_storage_dir
@@ -39,13 +39,8 @@ from app.ui.login_dialog import AdminLoginDialog
 from app.ui.people_page import PeoplePage
 from app.ui.recognize_page import RecognizePage
 from app.ui.register_page import RegisterPage
-from app.ui.secondary_window import (
-    SecondaryDisplayWindow,
-    SecondaryScreenDialog,
-    find_screen,
-)
 from app.ui.settings_page import SettingsPage
-from app.ui.theme import MUTED, SUCCESS, WARNING
+from app.ui.theme import DANGER, MUTED, SUCCESS, WARNING
 from app.ui.widgets import NavButton, StatusDot
 from app.utils import format_percent
 from app.validation import ValidationError, validate_person_input
@@ -60,7 +55,6 @@ _NAV_ITEMS: list[tuple[str, str]] = [
 
 _STATE_IDLE = "idle"
 _STATE_REGISTERING = "registering"
-_STATE_RECOGNIZING = "recognizing"
 
 # Chỉ quản trị viên đã đăng nhập mới được mở các trang này.
 _ADMIN_ONLY_PAGES = frozenset({"people", "settings"})
@@ -73,6 +67,7 @@ class MainWindow(QMainWindow):
         config: AppConfig | None = None,
         config_file: Path | None = None,
         data_directory: Path | None = None,
+        start_camera: bool = True,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -93,18 +88,17 @@ class MainWindow(QMainWindow):
 
         # Trạng thái runtime
         self._state = _STATE_IDLE
-        self._worker: CameraWorker | None = None
-        self._result_handled = False
+        self._camera_enabled = bool(start_camera)
+        self._camera_worker: LiveCameraWorker | None = None
+        self._closing = False
         self._cancel_requested = False
         self._pending_person: tuple[str, str] | None = None
         self._register_outcome: str | None = None
         self._camera_error_detail = ""
-        self._active_window_sec = self.config.recognition_window_sec
         self._latest_event_id: int | None = None
         self._latest_auth_info: tuple[str, str, float] | None = None
         self._auth_seq = 0
         self._last_frame = None
-        self._applied_screen_key = ""
         self._api_workers: set[AuthVerifyWorker] = set()
         # Auth API cùng máy: tự dò cổng 5088 -> 5089..5098, không cần cấu hình.
         self._api_client = AuthApiClient()
@@ -117,7 +111,6 @@ class MainWindow(QMainWindow):
         self.resize(1220, 800)
         self.setMinimumSize(1120, 740)
 
-        self._secondary = SecondaryDisplayWindow()
         self._build_ui()
         self._wire_signals()
         self._refresh_people_data()
@@ -127,16 +120,13 @@ class MainWindow(QMainWindow):
         self._goto("recognize")
         self._set_camera_indicator("off")
 
-        app = QGuiApplication.instance()
-        if app is not None:
-            app.screenAdded.connect(self._on_screens_changed)
-            app.screenRemoved.connect(self._on_screens_changed)
-
-        # Phím tắt: F9 = tín hiệu nhận diện, Esc = hủy phiên đang chạy
-        self._f9 = QShortcut(QKeySequence("F9"), self)
-        self._f9.activated.connect(self.on_physical_signal)
+        # Esc = hủy quét đăng ký (camera vẫn mở liên tục)
         self._esc = QShortcut(QKeySequence("Escape"), self)
         self._esc.activated.connect(self._cancel_active)
+
+        # Camera mở liên tục ngay khi ứng dụng khởi động.
+        if self._camera_enabled:
+            self._start_camera_worker()
 
     # ===================================================================== UI
     def _build_ui(self) -> None:
@@ -263,10 +253,6 @@ class MainWindow(QMainWindow):
         return sidebar
 
     def _wire_signals(self) -> None:
-        self.recognize_page.trigger_requested.connect(self.trigger_recognition)
-        self.recognize_page.cancel_requested.connect(self._cancel_active)
-        self.recognize_page.secondary_screen_requested.connect(self._choose_secondary_screen)
-
         self.register_page.start_requested.connect(self.start_registration)
         self.register_page.cancel_requested.connect(self._cancel_active)
 
@@ -328,7 +314,7 @@ class MainWindow(QMainWindow):
         self._admin = False
         self._update_auth_ui()
         try:
-            # Bỏ mọi chỉnh sửa chưa lưu (camera, màn hình phụ, thư mục dữ liệu) khỏi form Cài đặt.
+            # Bỏ mọi chỉnh sửa chưa lưu (camera, thư mục dữ liệu) khỏi form Cài đặt.
             self.settings_page.load_config(self.config, self._storage_dir)
         except Exception:  # noqa: BLE001
             pass
@@ -383,6 +369,8 @@ class MainWindow(QMainWindow):
         if key in _ADMIN_ONLY_PAGES and not self._ensure_admin():
             self._sync_nav_checked()
             return
+        if self._state == _STATE_REGISTERING and key != "register":
+            self._cancel_active()
         self._current_key = key
         page = self._pages[key]
         self.stack.setCurrentWidget(page)
@@ -398,6 +386,7 @@ class MainWindow(QMainWindow):
         elif key == "settings":
             self.settings_page.load_config(self.config, self._storage_dir)
             self._refresh_log()
+        self._sync_worker_mode()
 
     # ================================================================ dữ liệu
     def _refresh_people_data(self) -> None:
@@ -408,6 +397,13 @@ class MainWindow(QMainWindow):
         self._people_cache: list[Person] = people
         self.db_count_label.setText(f"{len(people)} người")
         self.people_page.set_people(people)
+        worker = self._camera_worker
+        if worker is not None:
+            worker.update_recognition(
+                people=people,
+                match_threshold=self.config.match_threshold,
+                window_sec=self.config.recognition_window_sec,
+            )
 
     def _refresh_log(self) -> None:
         try:
@@ -425,104 +421,6 @@ class MainWindow(QMainWindow):
         cfg = self.config
         self.recognize_page.set_window_seconds(cfg.recognition_window_sec)
         self.settings_page.load_config(cfg, self._storage_dir)
-        self._apply_secondary_screen()
-
-    # ============================================================ màn hình phụ
-    def _apply_secondary_screen(self) -> None:
-        """Bật/tắt cửa sổ màn hình phụ theo cấu hình hiện tại."""
-        key = (self.config.secondary_screen or "").strip()
-        self.recognize_page.set_secondary_screen_label(key)
-        screen = find_screen(key)
-        if screen is None:
-            self._applied_screen_key = ""
-            if self._secondary.isVisible() or self._secondary.screen is not None:
-                self._secondary.detach()
-            return
-        if (
-            self._secondary.isVisible()
-            and self._secondary.screen == screen
-            and self._applied_screen_key == key
-        ):
-            return
-        self._applied_screen_key = key
-        self._secondary.show_on_screen(screen)
-        # Đồng bộ trạng thái hiện tại sang màn hình phụ (kể cả khi đang quét).
-        if self._state == _STATE_RECOGNIZING:
-            self._secondary.set_scanning("Đang xác thực…")
-            if self._last_frame is not None:
-                self._secondary.set_frame(self._last_frame)
-        elif self._state == _STATE_REGISTERING:
-            self._secondary.set_scanning("Đang quét khuôn mặt…")
-            if self._last_frame is not None:
-                self._secondary.set_frame(self._last_frame)
-        else:
-            self._secondary.set_idle()
-            self._secondary.camera.clear("Camera đang tắt", "")
-
-    def _choose_secondary_screen(self) -> None:
-        """Mở hộp thoại chọn màn hình phụ (ai cũng bấm được, không cần admin)."""
-        dialog = SecondaryScreenDialog(self.config.secondary_screen, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self.set_secondary_screen(dialog.selected_key())
-
-    def set_secondary_screen(self, key: str) -> bool:
-        """Chọn màn hình phụ và lưu ngay vào config.json.
-
-        Trả về False nếu màn hình không tồn tại (trừ khi giữ nguyên lựa chọn cũ)
-        hoặc không ghi được config.json.
-        """
-        key = (key or "").strip()
-        old = (self.config.secondary_screen or "").strip()
-        if key and key != old and find_screen(key) is None:
-            return False
-        if key == old:
-            self._apply_secondary_screen()
-            return True
-        self.config.secondary_screen = key
-        try:
-            save_config(self._config_file, self.config)
-        except OSError as exc:
-            self.config.secondary_screen = old
-            QMessageBox.warning(self, "Màn hình phụ", f"Không ghi được config.json: {exc}")
-            return False
-        self._apply_secondary_screen()
-        return True
-
-    def _on_screens_changed(self, *_args) -> None:
-        self._apply_secondary_screen()
-
-    # --------------------------------------------------- tiện ích màn hình phụ
-    def _secondary_attached(self) -> bool:
-        return self._secondary.screen is not None
-
-    def _secondary_begin_scan(self, title: str) -> None:
-        if self._secondary_attached():
-            self._secondary.begin_scan(title)
-
-    def _secondary_finish_idle(self) -> None:
-        if self._secondary_attached():
-            self._secondary.finish_idle()
-
-    def _secondary_success(self, full_name: str, phone: str) -> None:
-        if self._secondary_attached():
-            self._secondary.set_success(full_name, phone)
-
-    def _secondary_failed(self) -> None:
-        if self._secondary_attached():
-            self._secondary.set_failed("Vui lòng thử lại.")
-
-    def _secondary_not_found(self, detail: str = "Không có trong dữ liệu sinh trắc.") -> None:
-        if self._secondary_attached():
-            self._secondary.set_not_found(detail)
-
-    def _secondary_unverified(self) -> None:
-        if self._secondary_attached():
-            self._secondary.set_unverified()
-
-    def _secondary_api_error(self, detail: str) -> None:
-        if self._secondary_attached():
-            self._secondary.set_api_error(detail)
 
     def _get_person(self, person_id: int) -> Person | None:
         for person in self._people_cache:
@@ -541,144 +439,121 @@ class MainWindow(QMainWindow):
         elif state == "starting":
             self.cam_dot.set_color(WARNING)
             self.cam_label.setText("Camera: Đang mở…")
+        elif state == "error":
+            self.cam_dot.set_color(DANGER)
+            self.cam_label.setText("Camera: Lỗi")
         else:
             self.cam_dot.set_color(MUTED)
             self.cam_label.setText("Camera: Sẵn sàng")
 
-    # =========================================================== tín hiệu ngoài
-    def on_physical_signal(self) -> None:
-        """Điểm nối cho nút tín hiệu vật lý trong tương lai.
-
-        TODO: Khi có nút nhấn vật lý, gọi hàm này (hoặc gửi phím F9 tới cửa sổ
-        ứng dụng). Ví dụ: listener serial/gamepad/USB-HID chạy nền, khi có tín
-        hiệu thì gọi `window.on_physical_signal()` trên UI thread.
-        """
-        if self._state == _STATE_IDLE:
-            self.trigger_recognition()
-
-    # =============================================================== NHẬN DIỆN
-    def trigger_recognition(self) -> None:
-        """Mở camera quét tối đa `recognition_window_sec` giây rồi tự tắt."""
-        if self._state != _STATE_IDLE:
+    # =========================================================== camera liên tục
+    def _start_camera_worker(self) -> None:
+        if self._camera_worker is not None:
             return
-        # Vô hiệu hoá phản hồi API của phiên cũ để không ghi đè giao diện phiên mới.
-        self._auth_seq += 1
-
-        try:
-            people = self.db.list_people()
-        except Exception as exc:  # noqa: BLE001
-            self.recognize_page.set_result_error(
-                "Xác thực thất bại", f"Không đọc được cơ sở dữ liệu: {exc}. Vui lòng thử lại."
-            )
-            self._secondary_failed()
-            return
-
         cfg = self.config
-        self._active_window_sec = cfg.recognition_window_sec
-
-        if not people:
-            # Không có ai để đối chiếu: không cần mở camera, vẫn ghi nhật ký + báo lỗi API.
-            self._result_handled = False
-            self._handle_recognition_result(None, 0.0, "empty_database")
-            return
-
-        self._state = _STATE_RECOGNIZING
-        self._result_handled = False
-        self._cancel_requested = False
-        self._camera_error_detail = ""
-        self._set_camera_indicator("starting")
-        self.recognize_page.set_running()
-        self._secondary_begin_scan("Đang xác thực…")
-
-        worker = CameraWorker(
-            mode="recognize",
+        worker = LiveCameraWorker(
             camera_index=cfg.camera_index,
-            window_sec=cfg.recognition_window_sec,
-            known_people=people,
             match_threshold=cfg.match_threshold,
+            window_sec=cfg.recognition_window_sec,
+            known_people=list(getattr(self, "_people_cache", [])),
             parent=self,
         )
-        self._start_worker(worker)
-
-    # ================================================================ ĐĂNG KÝ
-    def start_registration(self, name_raw: str, phone_raw: str) -> None:
-        if self._state != _STATE_IDLE:
-            return
-        try:
-            name, phone = validate_person_input(name_raw, phone_raw)
-        except ValidationError as exc:
-            self.register_page.set_error(str(exc))
-            return
-
-        try:
-            existing = self.db.person_by_phone(phone)
-        except Exception as exc:  # noqa: BLE001
-            self.register_page.show_banner(f"Không kiểm tra được dữ liệu: {exc}", "error")
-            return
-        if existing is not None:
-            self.register_page.set_error(
-                f"Số điện thoại này đã được đăng ký cho {existing.full_name}."
-            )
-            return
-
-        # Phiên đăng ký không liên quan API xác thực: bỏ qua phản hồi API còn treo.
-        self._auth_seq += 1
-        cfg = self.config
-        self._state = _STATE_REGISTERING
-        self._pending_person = (name, phone)
-        self._register_outcome = None
-        self._cancel_requested = False
-        self._camera_error_detail = ""
-        self._set_camera_indicator("starting")
-        self.register_page.clear_error()
-        self.register_page.set_scanning()
-        self._secondary_begin_scan("Đang quét khuôn mặt…")
-
-        worker = CameraWorker(
-            mode="register",
-            camera_index=cfg.camera_index,
-            parent=self,
-        )
-        self._start_worker(worker)
-
-    # ============================================================ worker chung
-    def _start_worker(self, worker: CameraWorker) -> None:
         worker.frame_ready.connect(self._on_frame)
         worker.status_changed.connect(self._on_status)
-        worker.progress.connect(self._on_progress)
         worker.registered.connect(self._on_registered)
         worker.recognized.connect(self._on_recognized)
         worker.failed.connect(self._on_failed)
-        worker.stopped.connect(self._on_worker_stopped)
-        self._worker = worker
+        worker.camera_ready.connect(self._on_camera_ready)
+        worker.stopped.connect(self._on_camera_worker_stopped)
+        self._camera_worker = worker
+        self._set_camera_indicator("starting")
+        self._sync_worker_mode()
         worker.start()
+
+    def _restart_camera_worker(self) -> None:
+        old = self._camera_worker
+        self._camera_worker = None
+        if old is not None:
+            old.request_stop()
+            old.wait(2500)
+            old.deleteLater()
+        if self._camera_enabled and not self._closing:
+            self._start_camera_worker()
+
+    def _sync_worker_mode(self) -> None:
+        """Đồng bộ chế độ camera theo trang hiện tại."""
+        worker = self._camera_worker
+        if worker is None or self._state == _STATE_REGISTERING:
+            return
+        cfg = self.config
+        if self._current_key == "recognize":
+            try:
+                people = self.db.list_people()
+            except Exception:  # noqa: BLE001
+                people = list(getattr(self, "_people_cache", []))
+            worker.start_recognition(people, cfg.match_threshold, cfg.recognition_window_sec)
+            self.recognize_page.set_running()
+        elif self._current_key == "register":
+            worker.show_preview()
+            self.register_page.set_preview_ready()
+        else:
+            worker.show_preview()
 
     def _on_frame(self, image) -> None:
         self._last_frame = image
-        if self._state == _STATE_RECOGNIZING:
-            self._set_camera_indicator("on")
+        self._set_camera_indicator("on")
+        if self._current_key == "recognize":
             self.recognize_page.camera.set_frame(image)
-        elif self._state == _STATE_REGISTERING:
-            self._set_camera_indicator("on")
+        elif self._current_key == "register":
             self.register_page.camera.set_frame(image)
-        if self._secondary_attached():
-            self._secondary.set_frame(image)
 
     def _on_status(self, text: str) -> None:
-        if self._state == _STATE_RECOGNIZING:
+        if self._current_key == "recognize":
             self.recognize_page.set_status(text)
-        elif self._state == _STATE_REGISTERING:
+        elif self._current_key == "register" and self._state == _STATE_REGISTERING:
             self.register_page.set_status(text)
 
-    def _on_progress(self, remaining: float) -> None:
-        if self._state == _STATE_RECOGNIZING and not self._result_handled:
-            self.recognize_page.update_progress(remaining, self._active_window_sec)
+    def _on_camera_ready(self) -> None:
+        self._set_camera_indicator("on")
+        if self._current_key == "recognize":
+            self.recognize_page.set_running()
+        elif self._current_key == "register" and self._state == _STATE_IDLE:
+            self.register_page.set_preview_ready()
 
-    # ---------------------------------------------------------- kết quả quét
-    def _on_recognized(self, person, confidence: float, reason: str) -> None:
-        if self._state != _STATE_RECOGNIZING or self._result_handled:
+    def _on_camera_worker_stopped(self) -> None:
+        worker = self.sender()
+        if worker is not self._camera_worker:
+            if isinstance(worker, LiveCameraWorker):
+                worker.wait(1000)
+                worker.deleteLater()
             return
-        self._result_handled = True
+        self._camera_worker = None
+        if isinstance(worker, LiveCameraWorker):
+            worker.wait(1000)
+            worker.deleteLater()
+        self._set_camera_indicator("off")
+
+    # =============================================================== NHẬN DIỆN
+    def trigger_recognition(self) -> None:
+        """Đảm bảo camera đang mở và trang Nhận diện đang chạy liên tục.
+
+        Giữ lại để tương thích với tích hợp bên ngoài (nút vật lý nếu có);
+        camera vốn đã luôn mở sẵn nên không cần kích hoạt thủ công.
+        """
+        if self._current_key != "recognize":
+            self._goto("recognize")
+        elif self._camera_worker is None and self._camera_enabled and not self._closing:
+            self._start_camera_worker()
+        elif self._camera_worker is not None and self._state == _STATE_IDLE:
+            self._sync_worker_mode()
+
+    def on_physical_signal(self) -> None:
+        """Điểm nối cho nút tín hiệu vật lý trong tương lai."""
+        self.trigger_recognition()
+
+    def _on_recognized(self, person, confidence: float, reason: str) -> None:
+        if self._current_key != "recognize" or self._state == _STATE_REGISTERING:
+            return
         self._handle_recognition_result(person, confidence, reason)
 
     def _handle_recognition_result(self, person: Person | None, confidence: float, reason: str) -> None:
@@ -694,19 +569,16 @@ class MainWindow(QMainWindow):
         """
         self._auth_seq += 1
         seq = self._auth_seq
-        window = self._active_window_sec or self.config.recognition_window_sec
+        window = self.config.recognition_window_sec
 
         if person is None:
             title, detail = self._error_display(reason, confidence, self._camera_error_detail, window)
             if reason == "no_match":
                 self.recognize_page.set_result_error(title, detail, pill_text="Không tồn tại")
-                self._secondary_not_found("Không có trong dữ liệu sinh trắc.")
             elif reason == "empty_database":
                 self.recognize_page.set_result_error(title, detail, pill_text="Không tồn tại")
-                self._secondary_not_found("Chưa có dữ liệu sinh trắc trong ứng dụng.")
             else:
                 self.recognize_page.set_result_error(title, detail)
-                self._secondary_failed()
             conf_value = round(float(confidence), 4) if confidence and confidence > 0 else None
             event_id = self._try_add_event(
                 action="recognize",
@@ -722,8 +594,6 @@ class MainWindow(QMainWindow):
         name, phone = person.full_name, person.phone
         confidence_value = float(confidence)
         self.recognize_page.set_result_pending(name, phone, confidence_value)
-        if self._secondary_attached():
-            self._secondary.set_scanning("Đang xác thực…")
         event_id = self._try_add_event(
             action="recognize",
             result="success",
@@ -768,6 +638,41 @@ class MainWindow(QMainWindow):
         base = camera_detail or "Đã xảy ra lỗi khi nhận diện."
         return ("Xác thực thất bại", f"{base} Vui lòng thử lại.")
 
+    # ================================================================ ĐĂNG KÝ
+    def start_registration(self, name_raw: str, phone_raw: str) -> None:
+        if self._state != _STATE_IDLE:
+            return
+        try:
+            name, phone = validate_person_input(name_raw, phone_raw)
+        except ValidationError as exc:
+            self.register_page.set_error(str(exc))
+            return
+
+        try:
+            existing = self.db.person_by_phone(phone)
+        except Exception as exc:  # noqa: BLE001
+            self.register_page.show_banner(f"Không kiểm tra được dữ liệu: {exc}", "error")
+            return
+        if existing is not None:
+            self.register_page.set_error(
+                f"Số điện thoại này đã được đăng ký cho {existing.full_name}."
+            )
+            return
+
+        # Phiên đăng ký không liên quan API xác thực: bỏ qua phản hồi API còn treo.
+        self._auth_seq += 1
+        self._state = _STATE_REGISTERING
+        self._pending_person = (name, phone)
+        self._register_outcome = None
+        self._cancel_requested = False
+        self._camera_error_detail = ""
+        self.register_page.clear_error()
+        self.register_page.set_scanning()
+
+        worker = self._camera_worker
+        if worker is not None:
+            worker.start_registration()
+
     def _on_registered(self, embedding) -> None:
         if self._state != _STATE_REGISTERING or self._pending_person is None:
             return
@@ -777,15 +682,15 @@ class MainWindow(QMainWindow):
         try:
             self.db.add_person(name, phone, embedding)
         except DuplicatePhoneError as exc:
-            self._register_outcome = "error"
+            self._finish_registration()
             self.register_page.set_scan_error(str(exc))
             return
         except Exception as exc:  # noqa: BLE001
-            self._register_outcome = "error"
+            self._finish_registration()
             self.register_page.set_scan_error(f"Không lưu được hồ sơ: {exc}")
             return
 
-        self._register_outcome = "registered"
+        self._finish_registration()
         self.register_page.set_scan_success(name, phone)
         self._try_add_event(
             action="register",
@@ -797,68 +702,38 @@ class MainWindow(QMainWindow):
         self._refresh_people_data()
         self._refresh_log()
 
+    def _finish_registration(self) -> None:
+        self._state = _STATE_IDLE
+        self._pending_person = None
+        self._register_outcome = None
+        self._cancel_requested = False
+
     def _on_failed(self, message: str) -> None:
-        if self._state == _STATE_RECOGNIZING:
-            if self._result_handled:
-                return
-            self._result_handled = True
-            self._camera_error_detail = message
-            self._handle_recognition_result(None, 0.0, "camera_error")
-        elif self._state == _STATE_REGISTERING:
-            self._register_outcome = "error"
+        if self._state == _STATE_REGISTERING:
+            self._finish_registration()
             self.register_page.set_scan_error(message)
-
-    def _on_worker_stopped(self) -> None:
-        worker = self._worker
-        self._worker = None
-        if worker is not None:
-            worker.wait(1000)
-            worker.deleteLater()
-        self._set_camera_indicator("off")
-
-        if self._state == _STATE_RECOGNIZING:
-            self._state = _STATE_IDLE
-            self.recognize_page.set_idle()
-            if not self._result_handled:
-                if self._cancel_requested:
-                    self.recognize_page.set_result_cancelled()
-                    self._secondary_finish_idle()
-                else:
-                    # Phòng trường hợp worker dừng bất ngờ không phát failed/recognized.
-                    self._camera_error_detail = "Camera đã dừng bất ngờ."
-                    self._handle_recognition_result(None, 0.0, "camera_error")
-            self._result_handled = False
-            self._cancel_requested = False
-            self._refresh_log()
-
-        elif self._state == _STATE_REGISTERING:
-            self._state = _STATE_IDLE
-            outcome = self._register_outcome
-            if outcome is None:
-                if self._cancel_requested:
-                    self.register_page.set_scan_cancelled()
-                else:
-                    self.register_page.set_scan_error(
-                        "Quét khuôn mặt đã dừng bất ngờ. Vui lòng thử lại."
-                    )
-            self._pending_person = None
-            self._register_outcome = None
-            self._cancel_requested = False
-            self._secondary_finish_idle()
-            self._refresh_people_data()
-            self._refresh_log()
+            worker = self._camera_worker
+            if worker is not None:
+                worker.show_preview()
+            return
+        self._camera_error_detail = message
+        self._set_camera_indicator("error")
+        if self._current_key == "recognize":
+            self._handle_recognition_result(None, 0.0, "camera_error")
+            self.recognize_page.set_camera_error(message)
+        elif self._current_key == "register":
+            self.register_page.set_camera_error(message)
 
     def _cancel_active(self) -> None:
-        if self._worker is None or self._state == _STATE_IDLE or self._cancel_requested:
-            return
-        if self._state == _STATE_RECOGNIZING and self._result_handled:
+        if self._state != _STATE_REGISTERING or self._cancel_requested:
             return
         self._cancel_requested = True
-        if self._state == _STATE_RECOGNIZING:
-            self.recognize_page.set_stopping()
-        elif self._state == _STATE_REGISTERING:
-            self.register_page.set_stopping()
-        self._worker.request_stop()
+        self.register_page.set_stopping()
+        worker = self._camera_worker
+        if worker is not None:
+            worker.show_preview()
+        self._finish_registration()
+        self.register_page.set_scan_cancelled()
 
     # ==================================================================== API
     def _try_add_event(self, **kwargs) -> int | None:
@@ -929,13 +804,10 @@ class MainWindow(QMainWindow):
                 if self._latest_auth_info is not None:
                     name, phone, confidence = self._latest_auth_info
                     self.recognize_page.set_result_success(name, phone, confidence)
-                    self._secondary_success(name, phone)
             elif outcome == OUTCOME_UNVERIFIED:
                 self.recognize_page.set_result_unverified()
-                self._secondary_unverified()
             else:
                 self.recognize_page.set_result_api_error(detail)
-                self._secondary_api_error(detail)
         if self.stack.currentWidget() in (self.log_page, self.settings_page):
             self._refresh_log()
 
@@ -953,7 +825,7 @@ class MainWindow(QMainWindow):
         changing = not self._same_path(target_dir, self._storage_dir)
         if changing and (self._state != _STATE_IDLE or bool(self._api_workers)):
             self.settings_page.set_feedback(
-                "Không thể đổi thư mục lưu dữ liệu khi camera đang quét hoặc đang chờ "
+                "Không thể đổi thư mục lưu dữ liệu khi camera đang quét đăng ký hoặc đang chờ "
                 "Auth API. Vui lòng thử lại sau.",
                 False,
             )
@@ -993,6 +865,7 @@ class MainWindow(QMainWindow):
                 )
                 return
 
+        old_camera_index = self.config.camera_index
         try:
             save_config(self._config_file, cfg)
         except OSError as exc:
@@ -1011,7 +884,15 @@ class MainWindow(QMainWindow):
             self._refresh_people_data()
             self._refresh_log()
         self.recognize_page.set_window_seconds(self.config.recognition_window_sec)
-        self._apply_secondary_screen()
+        camera_changed = self.config.camera_index != old_camera_index
+        if camera_changed and self._camera_enabled and self._state == _STATE_IDLE:
+            self._restart_camera_worker()
+        elif self._camera_worker is not None:
+            self._camera_worker.update_recognition(
+                people=list(getattr(self, "_people_cache", [])),
+                match_threshold=self.config.match_threshold,
+                window_sec=self.config.recognition_window_sec,
+            )
         # Hiển thị đúng đường dẫn tuyệt đối hiện hành (xóa feedback cũ nếu có).
         self.settings_page.storage_edit.setText(str(self._storage_dir))
         if changing:
@@ -1027,7 +908,7 @@ class MainWindow(QMainWindow):
             self.settings_page.set_feedback(f"Đã lưu cài đặt. {note}", True)
         else:
             self.settings_page.set_feedback(
-                "Đã lưu cài đặt. Cấu hình mới áp dụng cho lần quét tiếp theo.", True
+                "Đã lưu cài đặt. Cấu hình mới đã được áp dụng.", True
             )
 
     @staticmethod
@@ -1100,18 +981,16 @@ class MainWindow(QMainWindow):
 
     # ================================================================ SHUTDOWN
     def closeEvent(self, event) -> None:  # noqa: N802 - API Qt
-        worker = self._worker
+        self._closing = True
+        worker = self._camera_worker
+        self._camera_worker = None
         if worker is not None:
             worker.request_stop()
             worker.wait(2500)
+            worker.deleteLater()
         for api_worker in list(self._api_workers):
             try:
                 api_worker.wait(400)
             except Exception:  # noqa: BLE001
                 pass
-        try:
-            self._secondary.detach()
-            self._secondary.close()
-        except Exception:  # noqa: BLE001
-            pass
         event.accept()

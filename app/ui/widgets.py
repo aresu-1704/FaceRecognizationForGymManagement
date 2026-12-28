@@ -144,8 +144,8 @@ class CameraView(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._image: QImage | None = None
-        self._placeholder_title = "Camera đang tắt"
-        self._placeholder_sub = "Camera sẽ chỉ bật khi bạn bắt đầu quét."
+        self._placeholder_title = "Đang mở camera…"
+        self._placeholder_sub = "Camera luôn hoạt động để tự động nhận diện khuôn mặt."
         self._badge_text: str | None = None
         self._badge_color = QColor(ACCENT)
         self.setMinimumSize(560, 360)
@@ -155,7 +155,11 @@ class CameraView(QWidget):
         self._image = image
         self.update()
 
-    def clear(self, title: str = "Camera đang tắt", subtitle: str = "Camera sẽ chỉ bật khi bạn bắt đầu quét.") -> None:
+    def clear(
+        self,
+        title: str = "Đang mở camera…",
+        subtitle: str = "Camera luôn hoạt động để tự động nhận diện khuôn mặt.",
+    ) -> None:
         self._image = None
         self._badge_text = None
         self._placeholder_title = title

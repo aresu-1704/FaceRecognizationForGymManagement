@@ -27,16 +27,15 @@ class ConfigTests(unittest.TestCase):
             camera_index=-3,
             recognition_window_sec=1,
             match_threshold=2.0,
-            secondary_screen="  \\\\.\\DISPLAY2  ",
             storage_dir="  D:\\FaceGateData  ",
         ).normalized()
         self.assertEqual(cfg.camera_index, 0)
         self.assertEqual(cfg.recognition_window_sec, 3.0)
         self.assertEqual(cfg.match_threshold, 0.95)
-        self.assertEqual(cfg.secondary_screen, "\\\\.\\DISPLAY2")
         self.assertEqual(cfg.storage_dir, "D:\\FaceGateData")
-        self.assertEqual(AppConfig(secondary_screen=None).normalized().secondary_screen, "")
         self.assertEqual(AppConfig(storage_dir=None).normalized().storage_dir, "")
+        # Màn hình phụ đã bị loại bỏ khỏi cấu hình.
+        self.assertFalse(hasattr(cfg, "secondary_screen"))
         # Auth API luôn tự dò cổng: không còn cấu hình URL/header/timeout thủ công.
         for removed in ("api_url", "api_headers", "api_timeout_sec"):
             self.assertFalse(hasattr(cfg, removed))
@@ -47,7 +46,6 @@ class ConfigTests(unittest.TestCase):
             camera_index="abc",
             recognition_window_sec=None,
             match_threshold="xyz",
-            secondary_screen=None,
         ).normalized()
         self.assertEqual(cfg, default_config())
 
@@ -58,13 +56,11 @@ class ConfigTests(unittest.TestCase):
                 camera_index=1,
                 recognition_window_sec=12.0,
                 match_threshold=0.42,
-                secondary_screen="screen:1",
                 storage_dir="/var/lib/facegate-data",
             )
             save_config(path, cfg)
             loaded = load_config(path)
             self.assertEqual(loaded, cfg.normalized())
-            self.assertEqual(loaded.secondary_screen, "screen:1")
             self.assertEqual(loaded.storage_dir, "/var/lib/facegate-data")
             raw = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(
@@ -73,17 +69,15 @@ class ConfigTests(unittest.TestCase):
                     "camera_index",
                     "recognition_window_sec",
                     "match_threshold",
-                    "secondary_screen",
                     "storage_dir",
                 },
             )
             self.assertEqual(raw["camera_index"], 1)
             self.assertEqual(raw["recognition_window_sec"], 12.0)
             self.assertEqual(raw["match_threshold"], 0.42)
-            self.assertEqual(raw["secondary_screen"], "screen:1")
             self.assertEqual(raw["storage_dir"], "/var/lib/facegate-data")
 
-    def test_legacy_api_fields_are_ignored_and_removed_on_save(self):
+    def test_legacy_api_and_secondary_fields_are_ignored_and_removed_on_save(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
             path.write_text(
@@ -104,15 +98,15 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(loaded.camera_index, 2)
             self.assertEqual(loaded.recognition_window_sec, 8.0)
             self.assertEqual(loaded.match_threshold, 0.5)
-            self.assertEqual(loaded.secondary_screen, "screen:1")
+            self.assertFalse(hasattr(loaded, "secondary_screen"))
             self.assertNotIn("api_url", loaded.to_dict())
+            self.assertNotIn("secondary_screen", loaded.to_dict())
 
             save_config(path, loaded)
             raw = json.loads(path.read_text(encoding="utf-8"))
-            for removed in ("api_url", "api_timeout_sec", "api_headers"):
+            for removed in ("api_url", "api_timeout_sec", "api_headers", "secondary_screen"):
                 self.assertNotIn(removed, raw)
             self.assertEqual(raw["camera_index"], 2)
-            self.assertEqual(raw["secondary_screen"], "screen:1")
 
     def test_missing_or_corrupt_file_falls_back_to_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -130,18 +124,15 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(cfg, default_config())
 
-        cfg, err = validate_config_form(
-            1, 12, 0.42, "  \\\\.\\DISPLAY2 ", "  /data/facegate  "
-        )
+        cfg, err = validate_config_form(1, 12, 0.42, "  /data/facegate  ")
         self.assertIsNone(err)
         self.assertEqual(cfg.camera_index, 1)
         self.assertEqual(cfg.recognition_window_sec, 12.0)
         self.assertEqual(cfg.match_threshold, 0.42)
-        self.assertEqual(cfg.secondary_screen, "\\\\.\\DISPLAY2")
         self.assertEqual(cfg.storage_dir, "/data/facegate")
 
         # Giá trị ngoài khoảng được kẹp về giới hạn hợp lệ.
-        cfg, err = validate_config_form(-5, 1, 5.0, "")
+        cfg, err = validate_config_form(-5, 1, 5.0)
         self.assertIsNone(err)
         self.assertEqual(cfg.camera_index, 0)
         self.assertEqual(cfg.recognition_window_sec, 3.0)

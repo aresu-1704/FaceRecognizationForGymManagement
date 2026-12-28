@@ -9,7 +9,7 @@ from tests._qt import ensure_app
 
 from PySide6.QtCore import QEventLoop, QTimer
 
-from app.camera_worker import CameraWorker
+from app.camera_worker import CameraWorker, LiveCameraWorker
 from app.database import Person
 from tests._helpers import load_images
 
@@ -199,6 +199,173 @@ class CameraWorkerTests(unittest.TestCase):
         self.assertIn("Không tìm thấy model", result["failed"][0])
         self.assertEqual(result["stopped"], 1)
 
+    # ------------------------------------------------------- camera liên tục
+    def _run_live(self, worker: LiveCameraWorker, capture, until, timeout: float = 8.0):
+        out = {
+            "registered": [],
+            "recognized": [],
+            "failed": [],
+            "statuses": [],
+            "frames": 0,
+            "camera_ready": 0,
+        }
+        worker._open_capture = lambda index: capture  # noqa: SLF001
+        loop = QEventLoop()
+        stopped_at: list[float] = []
+
+        def check_done(*_args):
+            if until(out):
+                loop.quit()
+
+        worker.frame_ready.connect(lambda _image: (out.__setitem__("frames", out["frames"] + 1), check_done()))
+        worker.registered.connect(lambda emb: (out["registered"].append(emb), check_done()))
+        worker.recognized.connect(
+            lambda person, score, reason: (
+                out["recognized"].append((person, score, reason)),
+                check_done(),
+            )
+        )
+        worker.failed.connect(lambda message: (out["failed"].append(message), check_done()))
+        worker.status_changed.connect(lambda text: (out["statuses"].append(text), check_done()))
+        worker.camera_ready.connect(
+            lambda: (out.__setitem__("camera_ready", out["camera_ready"] + 1), check_done())
+        )
+        worker.stopped.connect(lambda: (stopped_at.append(time.monotonic()), loop.quit()))
+
+        safety = QTimer()
+        safety.setSingleShot(True)
+        safety.timeout.connect(loop.quit)
+        safety.start(int(timeout * 1000))
+        worker.start()
+        loop.exec()
+        safety.stop()
+        was_running = worker.isRunning()
+        worker.request_stop()
+        worker.wait(4000)
+        deadline = time.monotonic() + 0.5
+        while not stopped_at and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        out["was_running"] = was_running
+        out["stopped"] = bool(stopped_at)
+        out["released"] = capture.released
+        return out
+
+    def test_live_preview_streams_and_stays_running_until_stopped(self):
+        capture = FakeCapture([self.images["lena"]])
+        worker = LiveCameraWorker()
+        result = self._run_live(worker, capture, lambda out: out["frames"] >= 3, timeout=4.0)
+        self.assertEqual(result["failed"], [])
+        self.assertTrue(result["was_running"])
+        self.assertGreaterEqual(result["frames"], 3)
+        self.assertTrue(result["released"])
+        self.assertTrue(result["stopped"])
+
+    def test_live_recognize_keeps_camera_on_and_detects_new_person_after_absence(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        pattern = [self.images["lena"]] * 10 + [self.images["blank"]] * 10
+        capture = FakeCapture(pattern)
+        worker = LiveCameraWorker(known_people=known, window_sec=5.0, match_threshold=0.363)
+        worker.start_recognition(known, 0.363, 5.0)
+        result = self._run_live(
+            worker,
+            capture,
+            lambda out: len(out["recognized"]) >= 2,
+            timeout=8.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertGreaterEqual(len(result["recognized"]), 2)
+        for person, score, reason in result["recognized"][:2]:
+            self.assertEqual(person.id, 7)
+            self.assertEqual(reason, "matched")
+            self.assertGreaterEqual(score, 0.363)
+        # Sau khi nhận diện, camera vẫn mở (không tự tắt như chế độ một lần).
+        self.assertTrue(result["was_running"])
+        self.assertTrue(result["released"])
+        self.assertTrue(result["stopped"])
+
+    def test_live_recognize_same_person_standing_still_is_not_reported_repeatedly(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        capture = FakeCapture([self.images["lena"]])
+        worker = LiveCameraWorker(known_people=known, window_sec=5.0)
+        worker.start_recognition(known, 0.363, 5.0)
+        result = self._run_live(worker, capture, lambda out: out["frames"] >= 30, timeout=6.0)
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(len(result["recognized"]), 1)
+        self.assertEqual(result["recognized"][0][2], "matched")
+        self.assertTrue(result["was_running"])
+
+    def test_live_register_switches_to_preview_and_keeps_camera_open(self):
+        capture = FakeCapture([self.images["messi_big"]])
+        worker = LiveCameraWorker()
+        worker.start_registration()
+        result = self._run_live(
+            worker,
+            capture,
+            lambda out: len(out["registered"]) >= 1 and out["frames"] >= 25,
+            timeout=6.0,
+        )
+        self.assertEqual(result["failed"], [])
+        # Sau khi đăng ký xong tự về xem trước: không phát registered lần nữa, camera vẫn mở.
+        self.assertEqual(len(result["registered"]), 1)
+        self.assertEqual(result["registered"][0].shape, (128,))
+        self.assertTrue(result["was_running"])
+        self.assertTrue(result["released"])
+
+    def test_live_recognize_prefers_largest_face_and_ignores_smaller_behind(self):
+        import cv2
+
+        frame = cv2.resize(self.images["group"], None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        lena = Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())
+        messi = Person(8, "Lionel Messi", "0987654321", "2026-01-01T00:00:00+07:00", self._messi_emb())
+        worker = LiveCameraWorker(known_people=[lena, messi], window_sec=5.0)
+        worker.start_recognition([lena, messi], 0.363, 5.0)
+        result = self._run_live(
+            worker,
+            FakeCapture([frame]),
+            lambda out: len(out["recognized"]) >= 1,
+            timeout=6.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(len(result["recognized"]), 1)
+        person, _score, reason = result["recognized"][0]
+        self.assertEqual(reason, "matched")
+        # Lena ở bên trái có khuôn mặt lớn hơn (gần camera hơn) Messi ở phía sau.
+        self.assertIsNotNone(person)
+        self.assertEqual(person.id, 7)
+
+        # Nếu chỉ có Messi (khuôn mặt nhỏ phía sau) trong CSDL thì không nhận diện nhầm.
+        worker2 = LiveCameraWorker(known_people=[messi], window_sec=0.8)
+        worker2.start_recognition([messi], 0.363, 0.8)
+        result2 = self._run_live(
+            worker2,
+            FakeCapture([frame]),
+            lambda out: len(out["recognized"]) >= 1,
+            timeout=5.0,
+        )
+        self.assertEqual(result2["failed"], [])
+        self.assertEqual(len(result2["recognized"]), 1)
+        person2, _score2, reason2 = result2["recognized"][0]
+        self.assertIsNone(person2)
+        self.assertEqual(reason2, "no_match")
+
+    def test_live_recognize_empty_database_reports_once_per_person(self):
+        capture = FakeCapture([self.images["lena"]])
+        worker = LiveCameraWorker(known_people=[], window_sec=0.5)
+        worker.start_recognition([], 0.363, 0.5)
+        result = self._run_live(
+            worker,
+            capture,
+            lambda out: len(out["recognized"]) >= 1,
+            timeout=5.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(len(result["recognized"]), 1)
+        person, score, reason = result["recognized"][0]
+        self.assertIsNone(person)
+        self.assertEqual(reason, "empty_database")
+        self.assertTrue(result["was_running"])
+
     # ------------------------------------------------------------ helpers
     @classmethod
     def _lena_emb(cls):
@@ -207,6 +374,14 @@ class CameraWorkerTests(unittest.TestCase):
             face = max(engine.detect(cls.images["lena"]), key=lambda f: f[2] * f[3])
             cls._cached_lena_emb = engine.embed(cls.images["lena"], face)
         return cls._cached_lena_emb
+
+    @classmethod
+    def _messi_emb(cls):
+        if not hasattr(cls, "_cached_messi_emb"):
+            engine = cls._engine()
+            face = max(engine.detect(cls.images["messi_big"]), key=lambda f: f[2] * f[3])
+            cls._cached_messi_emb = engine.embed(cls.images["messi_big"], face)
+        return cls._cached_messi_emb
 
     @classmethod
     def _engine(cls):

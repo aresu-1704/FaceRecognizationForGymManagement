@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui.theme import ACCENT, MUTED, WARNING
+from app.ui.theme import ACCENT, DANGER, MUTED, SUCCESS, WARNING
 from app.ui.widgets import CameraView, Card, StatusDot, make_label, page_header
 
 
@@ -44,7 +44,7 @@ class RegisterPage(QWidget):
         status_row = QHBoxLayout()
         status_row.setSpacing(6)
         self.status_dot = StatusDot(MUTED)
-        self.status_label = make_label("Camera đang tắt.", "cameraStatus", wrap=True)
+        self.status_label = make_label("Đang mở camera…", "cameraStatus", wrap=True)
         status_row.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         status_row.addWidget(self.status_label, 1)
 
@@ -135,8 +135,8 @@ class RegisterPage(QWidget):
 
     def _reset_camera_placeholder(self) -> None:
         self.camera.clear(
-            "Camera đang tắt",
-            "Nhập thông tin và bấm “Bắt đầu quét khuôn mặt”.",
+            "Đang mở camera…",
+            "Camera luôn bật sẵn sàng; nhập thông tin và bấm “Bắt đầu quét khuôn mặt”.",
         )
 
     def _set_status(self, text: str, color: str, dot_color: str) -> None:
@@ -187,12 +187,12 @@ class RegisterPage(QWidget):
         self.cancel_btn.setVisible(True)
         self.cancel_btn.setEnabled(True)
         self.camera.set_badge("Đang quét khuôn mặt", WARNING)
-        self._set_status("Đang mở camera…", "#C7D2E5", WARNING)
+        self._set_status("Đang quét khuôn mặt…", "#C7D2E5", WARNING)
 
     def set_stopping(self) -> None:
         self.cancel_btn.setEnabled(False)
-        self.camera.set_badge("Đang dừng camera…", MUTED)
-        self._set_status("Đang dừng camera…", "#C7D2E5", MUTED)
+        self.camera.set_badge("Đang hủy quét…", MUTED)
+        self._set_status("Đang hủy quét…", "#C7D2E5", MUTED)
 
     def set_status(self, text: str) -> None:
         self._set_status(text, "#E8EEF9", ACCENT)
@@ -205,24 +205,45 @@ class RegisterPage(QWidget):
         self.cancel_btn.setVisible(False)
         self.cancel_btn.setEnabled(True)
         self.camera.set_badge(None)
-        self._reset_camera_placeholder()
 
     def set_idle(self) -> None:
         self._restore_controls()
-        self._set_status("Camera đang tắt.", "#C7D2E5", MUTED)
+        self._set_status(
+            "Camera đang hoạt động. Nhập thông tin và bấm “Bắt đầu quét khuôn mặt”.",
+            "#C7D2E5",
+            SUCCESS,
+        )
+
+    def set_preview_ready(self) -> None:
+        """Camera xem trước đã sẵn sàng (chưa bắt đầu quét đăng ký)."""
+        self.set_idle()
+
+    def set_camera_error(self, message: str) -> None:
+        """Camera không mở được trong lúc chỉ xem trước."""
+        self._restore_controls()
+        self.camera.set_badge("Lỗi camera", DANGER)
+        self._set_status(message, "#FDA4AF", DANGER)
 
     def set_scan_success(self, full_name: str, phone: str) -> None:
         self._restore_controls()
         self.name_edit.clear()
         self.phone_edit.clear()
-        self._set_status("Camera đang tắt.", "#C7D2E5", MUTED)
+        self._set_status(
+            "Camera đang hoạt động. Có thể nhập người tiếp theo.",
+            "#C7D2E5",
+            SUCCESS,
+        )
         self.show_banner(f"Đã thêm {full_name} ({phone}) vào cơ sở dữ liệu.", "success")
 
     def set_scan_cancelled(self) -> None:
         self._restore_controls()
-        self._set_status("Đã hủy quét. Chưa có dữ liệu nào được lưu.", "#C7D2E5", MUTED)
+        self._set_status(
+            "Đã hủy quét. Chưa có dữ liệu nào được lưu. Camera vẫn đang bật.",
+            "#C7D2E5",
+            SUCCESS,
+        )
 
     def set_scan_error(self, message: str) -> None:
         self._restore_controls()
-        self._set_status("Camera đang tắt.", "#C7D2E5", MUTED)
+        self._set_status("Camera đang hoạt động.", "#C7D2E5", SUCCESS)
         self.show_banner(message, "error")

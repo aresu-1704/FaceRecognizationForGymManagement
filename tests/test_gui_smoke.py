@@ -12,20 +12,62 @@ from unittest.mock import patch
 from tests._qt import ensure_app
 
 import numpy as np
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QFont, QImage, QShortcut
 from PySide6.QtWidgets import QDialog
 
 from app.api_client import VerifyResult
 from app.config import AppConfig
 from app.database import Database
 from app.ui.main_window import MainWindow
-from app.ui.secondary_window import (
-    SecondaryScreenDialog,
-    screen_key,
-    screen_key_display,
-)
 from app.ui.theme import STYLESHEET
 from app.ui.widgets import Pill
+
+
+class FakeLiveWorker(QObject):
+    """Camera giả cho test giao diện: ghi lại chế độ và không mở thiết bị thật."""
+
+    frame_ready = Signal(object)
+    status_changed = Signal(str)
+    registered = Signal(object)
+    recognized = Signal(object, float, str)
+    failed = Signal(str)
+    camera_ready = Signal()
+    stopped = Signal()
+
+    created: list["FakeLiveWorker"] = []
+
+    def __init__(self, **kwargs):
+        super().__init__(kwargs.get("parent"))
+        self.kwargs = kwargs
+        self.modes: list[str] = []
+        self.started = False
+        self.stopped_request = False
+        FakeLiveWorker.created.append(self)
+
+    def start(self):
+        self.started = True
+
+    def start_recognition(self, people=None, match_threshold=None, window_sec=None):
+        self.modes.append("recognize")
+
+    def start_registration(self):
+        self.modes.append("register")
+
+    def show_preview(self):
+        self.modes.append("preview")
+
+    def update_recognition(self, people=None, match_threshold=None, window_sec=None):
+        self.last_people = list(people or [])
+
+    def request_stop(self):
+        self.stopped_request = True
+
+    def wait(self, *args):
+        return True
+
+    def deleteLater(self):
+        pass
 
 
 class GuiSmokeTests(unittest.TestCase):
@@ -49,6 +91,7 @@ class GuiSmokeTests(unittest.TestCase):
             config=self.cfg,
             config_file=self.config_file,
             data_directory=self.tmp,
+            start_camera=False,
         )
         self.window.show()
         self._flush()
@@ -91,22 +134,9 @@ class GuiSmokeTests(unittest.TestCase):
         assert len(pills) == 1, f"Cần đúng 1 pill, thấy {len(pills)}"
         return pills[0]
 
-    def _enable_secondary(self) -> str:
-        screens = QGuiApplication.screens()
-        self.assertTrue(screens, "Qt offscreen phải có ít nhất 1 màn hình")
-        key = screen_key(screens[0])
-        self.assertTrue(key)
-        self.window.config.secondary_screen = key
-        self.window._apply_secondary_screen()
-        self._flush()
-        self.assertIsNotNone(self.window._secondary.screen)
-        return key
-
     # ------------------------------------------------------------ điều hướng
     def test_pages_and_navigation(self):
         w = self.window
-        self.assertIsNone(w._secondary.screen)
-        self.assertFalse(w._secondary.isVisible())
         self.assertIs(w.stack.currentWidget(), w.recognize_page)
         # Chưa đăng nhập: ẩn các trang chỉ dành cho quản trị.
         self.assertFalse(w._nav_buttons["people"].isVisible())
@@ -264,26 +294,32 @@ class GuiSmokeTests(unittest.TestCase):
         self._flush()
         self.assertIs(w.stack.currentWidget(), w.settings_page)
 
-    def test_recognize_layout_camera_on_top_controls_and_result_below(self):
+    def test_recognize_layout_camera_on_top_result_below_without_activation(self):
         w = self.window
         page = w.recognize_page
         self._flush()
         cam = page.camera.geometry()
-        trig = page.trigger_card.geometry()
         res = page.result_card.geometry()
         # Camera nằm trên, chiếm toàn bộ chiều ngang.
         self.assertEqual(cam.left(), 0)
         self.assertEqual(cam.width(), page.width())
-        self.assertLess(cam.bottom(), trig.top())
         self.assertLess(cam.bottom(), res.top())
-        # Kích hoạt và Kết quả nằm cạnh nhau thành hàng ngang ở dưới.
-        self.assertEqual(trig.top(), res.top())
-        self.assertLess(trig.right(), res.left())
-        self.assertLess(trig.bottom(), page.height())
-        self.assertTrue(page.trigger_btn.isVisible())
-        self.assertFalse(page.cancel_btn.isVisible())
-        self.assertEqual(page.trigger_card.width(), 320)
+        self.assertLess(res.bottom(), page.height())
+        self.assertEqual(res.width(), page.width())
         self.assertEqual(page.result_avatar.parentWidget(), page.result_card)
+        # Không còn nút kích hoạt, hủy phiên hay nút màn hình phụ trên giao diện chính.
+        for removed in (
+            "trigger_btn",
+            "trigger_card",
+            "cancel_btn",
+            "secondary_btn",
+            "progress",
+        ):
+            self.assertFalse(hasattr(page, removed), removed)
+        # Không còn phím tắt F9 kích hoạt nhận diện.
+        shortcuts = [s.key().toString() for s in w.findChildren(QShortcut)]
+        self.assertNotIn("F9", shortcuts)
+        self.assertIn("Esc", shortcuts)
 
     # --------------------------------------------------------------- đăng ký
     def test_register_form_validation_does_not_open_camera(self):
@@ -294,14 +330,14 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertTrue(w.register_page.form_error.isVisible())
         self.assertIn("họ và tên", w.register_page.form_error.text())
         self.assertEqual(w._state, "idle")
-        self.assertIsNone(w._worker)
+        self.assertIsNone(w._camera_worker)
 
         w.register_page.name_edit.setText("Nguyễn Văn An")
         w.register_page.phone_edit.setText("123")
         w.register_page.start_btn.click()
         self._flush()
         self.assertIn("Số điện thoại không hợp lệ", w.register_page.form_error.text())
-        self.assertIsNone(w._worker)
+        self.assertIsNone(w._camera_worker)
 
         # Sửa input thì lỗi biến mất
         w.register_page.phone_edit.setText("0912 345 678")
@@ -319,17 +355,17 @@ class GuiSmokeTests(unittest.TestCase):
         self._flush()
         self.assertIn("đã được đăng ký cho Nguyễn Văn An", w.register_page.form_error.text())
         self.assertEqual(w._state, "idle")
-        self.assertIsNone(w._worker)
+        self.assertIsNone(w._camera_worker)
         self.assertEqual(w.db.count_people(), 1)
 
     # ------------------------------------------------------------ nhận diện
     def test_empty_database_recognition_reports_error_and_does_not_call_api(self):
         w = self.window
         calls = self._capture_verify()
-        w.recognize_page.trigger_btn.click()
+        # Camera liên tục báo có khuôn mặt khi CSDL trống (không cần bấm kích hoạt).
+        w._on_recognized(None, 0.0, "empty_database")
         self._flush()
         self.assertEqual(w._state, "idle")
-        self.assertIsNone(w._worker)
         self.assertEqual(calls, [])
         self.assertEqual(w.recognize_page.result_title.text(), "Người dùng không tồn tại")
         self.assertIn("Chưa có dữ liệu sinh trắc", w.recognize_page.result_sub.text())
@@ -496,14 +532,13 @@ class GuiSmokeTests(unittest.TestCase):
         # Chưa lưu gì -> chưa có config.json
         self.assertFalse(self.config_file.exists())
 
+        # Màn hình phụ đã bị loại bỏ khỏi Cài đặt.
+        for removed in ("screen_combo", "refresh_screens_btn"):
+            self.assertFalse(hasattr(page, removed), removed)
+
         page.camera_spin.setValue(2)
         page.window_spin.setValue(15)
         page.threshold_spin.setValue(0.5)
-        if page.screen_combo.count() > 1:
-            page.screen_combo.setCurrentIndex(1)
-            expected_screen = page.screen_combo.itemData(1)
-        else:
-            expected_screen = ""
         page.save_btn.click()
         self._flush()
         self.assertIn("Đã lưu cài đặt", page.feedback.text())
@@ -515,35 +550,15 @@ class GuiSmokeTests(unittest.TestCase):
                 "camera_index": 2,
                 "recognition_window_sec": 15.0,
                 "match_threshold": 0.5,
-                "secondary_screen": expected_screen,
                 "storage_dir": "",
             },
         )
-        for removed in ("api_url", "api_headers", "api_timeout_sec"):
+        for removed in ("api_url", "api_headers", "api_timeout_sec", "secondary_screen"):
             self.assertNotIn(removed, saved)
         self.assertEqual(w.config.camera_index, 2)
         self.assertEqual(w.config.recognition_window_sec, 15.0)
         self.assertEqual(w.config.match_threshold, 0.5)
         self.assertEqual(w.recognize_page._window_sec, 15.0)
-        self.assertIn("15 giây", w.recognize_page.camera._placeholder_sub)
-        if expected_screen:
-            self.assertEqual(w._secondary.screen, QGuiApplication.screens()[0])
-            self.assertEqual(w._applied_screen_key, expected_screen)
-            self.assertEqual(
-                w.recognize_page.secondary_btn.text(),
-                f"Màn hình phụ: {screen_key_display(expected_screen)}",
-            )
-        else:
-            self.assertEqual(w.recognize_page.secondary_btn.text(), "Màn hình phụ: Tắt")
-
-        # Bỏ chọn màn hình phụ -> cửa sổ phụ tắt ngay khi lưu
-        page.screen_combo.setCurrentIndex(0)
-        page.save_btn.click()
-        self._flush()
-        self.assertIsNone(w._secondary.screen)
-        self.assertFalse(w._secondary.isVisible())
-        self.assertEqual(w.config.secondary_screen, "")
-        self.assertEqual(w.recognize_page.secondary_btn.text(), "Màn hình phụ: Tắt")
 
     def test_settings_changes_biometric_storage_dir(self):
         w = self.window
@@ -699,142 +714,9 @@ class GuiSmokeTests(unittest.TestCase):
         w._goto("log")
         self.assertEqual(w.log_page.table.rowCount(), 4)
 
-    def test_secondary_button_picker_and_immediate_save(self):
-        w = self.window
-        btn = w.recognize_page.secondary_btn
-        self.assertTrue(btn.isVisible())
-        self.assertEqual(btn.text(), "Màn hình phụ: Tắt")
-        self.assertIn("màn hình phụ", btn.toolTip().lower())
-        screens = QGuiApplication.screens()
-        self.assertTrue(screens)
-        key = screen_key(screens[0])
-        self.assertFalse(self.config_file.exists())
-
-        class FakePicker:
-            def __init__(self, selected, parent=None):
-                self.selected = selected
-                self.parent = parent
-
-            def exec(self):
-                return QDialog.DialogCode.Accepted
-
-            def selected_key(self):
-                return key
-
-        # Bấm nút trên trang Nhận diện -> chọn màn hình, không cần đăng nhập admin
-        with patch("app.ui.main_window.SecondaryScreenDialog", FakePicker):
-            btn.click()
-            self._flush()
-        self.assertFalse(w.is_admin)
-        self.assertEqual(w.config.secondary_screen, key)
-        self.assertTrue(self.config_file.exists())
-        saved = json.loads(self.config_file.read_text(encoding="utf-8"))
-        self.assertEqual(saved["secondary_screen"], key)
-        self.assertIsNotNone(w._secondary.screen)
-        self.assertTrue(w._secondary.isVisible())
-        self.assertEqual(btn.text(), f"Màn hình phụ: {screen_key_display(key)}")
-        self.assertNotIn("Tắt", btn.text())
-
-        # Hủy hộp thoại -> giữ nguyên lựa chọn
-        class CancelPicker(FakePicker):
-            def exec(self):
-                return QDialog.DialogCode.Rejected
-
-            def selected_key(self):
-                return ""
-
-        with patch("app.ui.main_window.SecondaryScreenDialog", CancelPicker):
-            btn.click()
-            self._flush()
-        self.assertEqual(w.config.secondary_screen, key)
-        self.assertIsNotNone(w._secondary.screen)
-        self.assertEqual(btn.text(), f"Màn hình phụ: {screen_key_display(key)}")
-
-        # Chọn Tắt -> lưu ngay, tháo màn hình phụ
-        self.assertTrue(w.set_secondary_screen(""))
-        self._flush()
-        self.assertEqual(w.config.secondary_screen, "")
-        self.assertIsNone(w._secondary.screen)
-        self.assertFalse(w._secondary.isVisible())
-        self.assertEqual(btn.text(), "Màn hình phụ: Tắt")
-        saved = json.loads(self.config_file.read_text(encoding="utf-8"))
-        self.assertEqual(saved["secondary_screen"], "")
-
-        # Màn hình không tồn tại bị từ chối, không ghi đè config
-        self.assertFalse(w.set_secondary_screen("khong-ton-tai"))
-        self.assertEqual(w.config.secondary_screen, "")
-        saved = json.loads(self.config_file.read_text(encoding="utf-8"))
-        self.assertEqual(saved["secondary_screen"], "")
-
-    def test_secondary_screen_dialog_and_labels(self):
-        self.assertEqual(screen_key_display(""), "Tắt")
-        self.assertIn("chưa kết nối", screen_key_display("khong-co"))
-        screens = QGuiApplication.screens()
-        key = screen_key(screens[0])
-        self.assertEqual(screen_key_display(key), "Màn hình 1")
-
-        dlg = SecondaryScreenDialog(key)
-        dlg.show()
-        self._flush()
-        self.assertEqual(dlg.combo.itemText(0), "Tắt")
-        self.assertEqual(dlg.combo.itemData(0), "")
-        self.assertGreaterEqual(dlg.combo.count(), 2)
-        position = dlg.combo.findData(key)
-        self.assertGreaterEqual(position, 1)
-        self.assertEqual(dlg.combo.currentIndex(), position)
-        label_item = dlg.combo.itemText(position)
-        self.assertIn("Màn hình 1", label_item)
-        self.assertIn("màn hình chính", label_item)
-
-        dlg.combo.setCurrentIndex(0)
-        self.assertEqual(dlg.selected_key(), "")
-        dlg.refresh_btn.click()
-        self._flush()
-        self.assertEqual(dlg.selected_key(), "")
-
-        dlg.combo.setCurrentIndex(position)
-        dlg.apply_btn.click()
-        self._flush()
-        self.assertEqual(dlg.result(), int(QDialog.DialogCode.Accepted))
-        self.assertEqual(dlg.selected_key(), key)
-        dlg.close()
-
-    # ------------------------------------------------------------ màn hình phụ
-    def test_secondary_screen_attach_failed_and_detach(self):
-        w = self.window
-        key = self._enable_secondary()
-        self.assertEqual(w._applied_screen_key, key)
-        self.assertTrue(w._secondary.isVisible())
-
-        # Chưa có dữ liệu sinh trắc -> cả 2 màn hình báo "Người dùng không tồn tại"
-        w.trigger_recognition()
-        self._flush()
-        self.assertEqual(w.recognize_page.result_title.text(), "Người dùng không tồn tại")
-        self.assertEqual(w._secondary.title_label.text(), "Người dùng không tồn tại")
-        self.assertEqual(
-            w._secondary.detail_label.text(),
-            "Chưa có dữ liệu sinh trắc trong ứng dụng.",
-        )
-
-        # Chọn Tắt -> tháo màn hình phụ
-        w.config.secondary_screen = ""
-        w._apply_secondary_screen()
-        self._flush()
-        self.assertIsNone(w._secondary.screen)
-        self.assertFalse(w._secondary.isVisible())
-        self.assertEqual(w._secondary.title_label.text(), "Sẵn sàng")
-
-        # Màn hình đã chọn không còn kết nối -> không hiển thị, không lỗi
-        w.config.secondary_screen = "khong-ton-tai"
-        w._apply_secondary_screen()
-        self._flush()
-        self.assertIsNone(w._secondary.screen)
-        self.assertFalse(w._secondary.isVisible())
-
     # ------------------------------------------------------------- xác thực API
     def test_api_verification_true_false_error_and_stale_guard(self):
         w = self.window
-        self._enable_secondary()
         person = self._add_person("Nguyễn Văn An", "0912345678")
         calls = self._capture_verify()
 
@@ -846,7 +728,6 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(calls[0]["phone"], "0912345678")
         self.assertEqual(w.recognize_page.result_title.text(), "Đang xác thực…")
         self.assertEqual(w.recognize_page.result_sub.text(), "Nguyễn Văn An · 0912345678")
-        self.assertEqual(w._secondary.title_label.text(), "Đang xác thực…")
         event = w.db.list_events()[0]
         self.assertEqual(event.api_status, "pending")
         self.assertEqual(event.api_detail, "Đang gọi Auth API…")
@@ -864,9 +745,6 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(w.recognize_page.result_title.text(), "Nguyễn Văn An")
         self.assertEqual(w.recognize_page.result_sub.text(), "0912345678")
         self.assertEqual(w.recognize_page.result_pill.text(), "Xác thực thành công")
-        self.assertEqual(w._secondary.title_label.text(), "Xác thực thành công")
-        self.assertIn("Nguyễn Văn An", w._secondary.detail_label.text())
-        self.assertIn("0912345678", w._secondary.detail_label.text())
         event = w.db.list_events()[0]
         self.assertEqual(event.api_status, "success")
         self.assertEqual(event.result, "success")
@@ -885,8 +763,6 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(w.recognize_page.result_title.text(), "Xác thực thất bại")
         self.assertEqual(w.recognize_page.result_sub.text(), "")
         self.assertEqual(w.recognize_page.result_pill.text(), "Không hợp lệ")
-        self.assertEqual(w._secondary.title_label.text(), "Xác thực thất bại")
-        self.assertEqual(w._secondary.detail_label.text(), "")
         event = w.db.list_events()[0]
         self.assertEqual(event.api_status, "rejected")
         self.assertEqual(event.result, "error")
@@ -901,8 +777,6 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(w.recognize_page.result_title.text(), "Không xác thực được")
         self.assertEqual(w.recognize_page.result_sub.text(), err_detail)
         self.assertEqual(w.recognize_page.result_pill.text(), "Lỗi")
-        self.assertEqual(w._secondary.title_label.text(), "Không xác thực được")
-        self.assertEqual(w._secondary.detail_label.text(), err_detail)
         event = w.db.list_events()[0]
         self.assertEqual(event.api_status, "failed")
         self.assertEqual(event.result, "error")
@@ -912,13 +786,11 @@ class GuiSmokeTests(unittest.TestCase):
         w._on_api_done(eid_ok, VerifyResult("error", "late response"), seq_ok)
         self._flush()
         self.assertEqual(w.recognize_page.result_title.text(), "Không xác thực được")
-        self.assertEqual(w._secondary.title_label.text(), "Không xác thực được")
         old_event = next(e for e in w.db.list_events() if e.id == eid_ok)
         self.assertEqual(old_event.api_status, "failed")
 
     def test_verify_worker_updates_ui_with_real_thread(self):
         w = self.window
-        self._enable_secondary()
         person = self._add_person("Nguyễn Văn An", "0912345678")
 
         class FakeClient:
@@ -943,14 +815,12 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(fake.calls, [("Nguyễn Văn An", "0912345678")])
         self.assertEqual(w.recognize_page.result_title.text(), "Nguyễn Văn An")
         self.assertEqual(w.recognize_page.result_pill.text(), "Xác thực thành công")
-        self.assertEqual(w._secondary.title_label.text(), "Xác thực thành công")
         event = w.db.list_events()[0]
         self.assertEqual(event.api_status, "success")
         self.assertEqual(event.api_detail, "127.0.0.1:5090 · HTTP 200 · true")
 
     def test_app_layer_failure_is_reported_locally_without_calling_api(self):
         w = self.window
-        self._enable_secondary()
         calls = self._capture_verify()
         w._handle_recognition_result(None, 0.25, "no_match")
         self._flush()
@@ -959,8 +829,6 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertIn("Vui lòng thử lại", w.recognize_page.result_sub.text())
         self.assertIn("dữ liệu sinh trắc", w.recognize_page.result_sub.text())
         self.assertEqual(w.recognize_page.result_pill.text(), "Không tồn tại")
-        self.assertEqual(w._secondary.title_label.text(), "Người dùng không tồn tại")
-        self.assertEqual(w._secondary.detail_label.text(), "Không có trong dữ liệu sinh trắc.")
         event = w.db.list_events()[0]
         self.assertEqual(event.result, "error")
         self.assertIsNone(event.api_status)
@@ -974,11 +842,6 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertIn("Chưa có dữ liệu sinh trắc", w.recognize_page.result_sub.text())
         self.assertIn("Vui lòng thử lại", w.recognize_page.result_sub.text())
         self.assertEqual(w.recognize_page.result_pill.text(), "Không tồn tại")
-        self.assertEqual(w._secondary.title_label.text(), "Người dùng không tồn tại")
-        self.assertEqual(
-            w._secondary.detail_label.text(),
-            "Chưa có dữ liệu sinh trắc trong ứng dụng.",
-        )
         self.assertIsNone(w.db.list_events()[0].api_status)
 
         # no_face / camera_error dùng thông điệp "Xác thực thất bại … thử lại"
@@ -994,9 +857,102 @@ class GuiSmokeTests(unittest.TestCase):
                 self.assertEqual(w.recognize_page.result_title.text(), "Xác thực thất bại")
                 self.assertIn(needle, w.recognize_page.result_sub.text())
                 self.assertIn("Vui lòng thử lại", w.recognize_page.result_sub.text())
-                self.assertEqual(w._secondary.title_label.text(), "Xác thực thất bại")
-                self.assertEqual(w._secondary.detail_label.text(), "Vui lòng thử lại.")
                 self.assertIsNone(w.db.list_events()[0].api_status)
+
+    # ---------------------------------------------------- camera liên tục
+    def test_camera_starts_automatically_and_stays_on_for_registration(self):
+        FakeLiveWorker.created.clear()
+        with patch("app.ui.main_window.LiveCameraWorker", FakeLiveWorker):
+            w2 = MainWindow(
+                database=self.db,
+                config=self.cfg,
+                config_file=self.tmp / "config2.json",
+                data_directory=self.tmp,
+            )
+            try:
+                self._flush()
+                fake = FakeLiveWorker.created[-1]
+                self.assertTrue(fake.started)
+                # Mở ứng dụng là camera tự bật ở chế độ nhận diện liên tục.
+                self.assertEqual(fake.modes[-1], "recognize")
+                self.assertEqual(w2.cam_label.text(), "Camera: Đang mở…")
+
+                # Sang trang Thêm người: camera vẫn mở (xem trước), chưa quét.
+                w2._goto("register")
+                self._flush()
+                self.assertEqual(fake.modes[-1], "preview")
+                self.assertEqual(w2._state, "idle")
+                self.assertIn("đang hoạt động", w2.register_page.status_label.text().lower())
+
+                # Chỉ khi bấm nút bắt đầu quét mới chuyển sang quét đăng ký.
+                w2.register_page.name_edit.setText("Nguyễn Văn An")
+                w2.register_page.phone_edit.setText("0912345678")
+                w2.register_page.start_btn.click()
+                self._flush()
+                self.assertEqual(w2._state, "registering")
+                self.assertEqual(fake.modes[-1], "register")
+                self.assertFalse(fake.stopped_request)
+
+                # Camera báo sẵn sàng + frame vẫn hiển thị trên màn hình chính.
+                fake.camera_ready.emit()
+                img = QImage(32, 24, QImage.Format.Format_RGB888)
+                img.fill(0)
+                fake.frame_ready.emit(img)
+                self._flush()
+                self.assertEqual(w2.cam_label.text(), "Camera: Đang bật")
+                self.assertIsNotNone(w2.register_page.camera._image)
+
+                # Hủy quét: về xem trước, camera không bị tắt.
+                w2._cancel_active()
+                self._flush()
+                self.assertEqual(w2._state, "idle")
+                self.assertEqual(fake.modes[-1], "preview")
+                self.assertFalse(fake.stopped_request)
+
+                # Hoàn tất đăng ký: lưu người, cập nhật danh sách cho camera, vẫn mở.
+                w2.register_page.name_edit.setText("Trần Thị Bích")
+                w2.register_page.phone_edit.setText("0987654321")
+                w2.register_page.start_btn.click()
+                self._flush()
+                emb = np.zeros(128, dtype=np.float32)
+                emb[1] = 1.0
+                fake.registered.emit(emb)
+                self._flush()
+                self.assertEqual(w2._state, "idle")
+                self.assertEqual(w2.db.count_people(), 1)
+                self.assertIn("Trần Thị Bích", w2.register_page.banner_label.text())
+                self.assertEqual(len(fake.last_people), 1)
+                self.assertFalse(fake.stopped_request)
+            finally:
+                w2.close()
+                w2.deleteLater()
+                self._flush()
+
+    def test_continuous_recognition_triggers_existing_auth_flow_without_button(self):
+        w = self.window
+        w._goto("recognize")
+        fake = FakeLiveWorker(parent=w)
+        fake.recognized.connect(w._on_recognized)
+        w._camera_worker = fake
+        w._goto("recognize")
+        self.assertEqual(fake.modes[-1], "recognize")
+        person = self._add_person("Nguyễn Văn An", "0912345678")
+        calls = self._capture_verify()
+        # Camera tự phát hiện người mới -> gọi luồng xác thực hiện có.
+        fake.recognized.emit(person, 0.91, "matched")
+        self._flush()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["name"], "Nguyễn Văn An")
+        self.assertEqual(w.recognize_page.result_title.text(), "Đang xác thực…")
+        eid, seq = calls[0]["event_id"], calls[0]["seq"]
+        w._on_api_done(
+            eid,
+            VerifyResult("verified", "127.0.0.1:5088 · HTTP 200 · true", 200, 5088),
+            seq,
+        )
+        self._flush()
+        self.assertEqual(w.recognize_page.result_pill.text(), "Xác thực thành công")
+        w._camera_worker = None
 
 
 if __name__ == "__main__":

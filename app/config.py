@@ -4,8 +4,8 @@ Auth API cùng máy (GymManagement Auth API) được tự động dò cổng
 ``127.0.0.1:5088`` → ``5089..5098`` trong ``app/api_client.py``; không có cấu
 hình URL/header/timeout thủ công. Các giá trị dưới đây là mặc định khi chưa có
 ``config.json`` hoặc khi file thiếu trường; tab **Cài đặt** (chỉ admin) có thể
-đổi camera, thời gian mở camera, ngưỡng khớp, màn hình phụ và thư mục lưu dữ
-liệu sinh trắc (``storage_dir``).
+đổi camera, thời gian chờ khuôn mặt lạ, ngưỡng khớp và thư mục lưu dữ liệu
+sinh trắc (``storage_dir``).
 """
 
 from __future__ import annotations
@@ -20,9 +20,8 @@ from typing import Any
 #  Camera & nhận diện (có thể chỉnh trong tab Cài đặt)
 # ---------------------------------------------------------------------------
 CAMERA_INDEX = 0                  # 0 = webcam mặc định, 1, 2... nếu có nhiều camera
-RECOGNITION_WINDOW_SEC = 10.0     # Mở camera tối đa bao nhiêu giây khi có tín hiệu
+RECOGNITION_WINDOW_SEC = 10.0     # Thời gian chờ tối đa khi thấy khuôn mặt nhưng chưa khớp
 MATCH_THRESHOLD = 0.363           # Ngưỡng cosine SFace (khuyến nghị của model: 0.363)
-SECONDARY_SCREEN = ""             # Tên màn hình phụ hiển thị camera ("" = tắt); chọn trong tab Cài đặt
 STORAGE_DIR = ""                  # "" = thư mục dữ liệu mặc định; đặt trong tab Cài đặt
 
 # ---------------------------------------------------------------------------
@@ -47,14 +46,14 @@ class AppConfig:
     camera_index: int = CAMERA_INDEX
     recognition_window_sec: float = RECOGNITION_WINDOW_SEC
     match_threshold: float = MATCH_THRESHOLD
-    secondary_screen: str = SECONDARY_SCREEN
     storage_dir: str = STORAGE_DIR
 
     def normalized(self) -> "AppConfig":
         """Trả về bản sao đã chuẩn hoá kiểu dữ liệu và giới hạn hợp lệ.
 
-        Các trường cũ (``api_url``, ``api_headers``, ``api_timeout_sec``) trong
-        ``config.json`` được bỏ qua; lần ghi kế tiếp sẽ tự loại bỏ chúng.
+        Các trường cũ (``api_url``, ``api_headers``, ``api_timeout_sec``,
+        ``secondary_screen``) trong ``config.json`` được bỏ qua; lần ghi kế tiếp
+        sẽ tự loại bỏ chúng.
         """
         try:
             window = float(self.recognition_window_sec)
@@ -72,7 +71,6 @@ class AppConfig:
             camera_index=min(10, max(0, camera_index)),
             recognition_window_sec=min(60.0, max(3.0, window)),
             match_threshold=min(0.95, max(0.10, threshold)),
-            secondary_screen=str(self.secondary_screen or "").strip(),
             storage_dir=str(self.storage_dir or "").strip(),
         )
 
@@ -118,7 +116,6 @@ def validate_config_form(
     camera_index: int,
     window_sec: float,
     threshold: float,
-    secondary_screen: str = "",
     storage_dir: str = "",
 ) -> tuple[AppConfig | None, str | None]:
     """Kiểm tra dữ liệu từ form Cài đặt. Trả về (config, lỗi)."""
@@ -127,7 +124,6 @@ def validate_config_form(
             camera_index=int(camera_index),
             recognition_window_sec=float(window_sec),
             match_threshold=float(threshold),
-            secondary_screen=secondary_screen or "",
             storage_dir=storage_dir or "",
         ).normalized()
     except (TypeError, ValueError):

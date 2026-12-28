@@ -28,7 +28,7 @@ STYLESHEET = f"""
     outline: none;
 }}
 
-QMainWindow, QWidget#root, QWidget#secondaryRoot {{
+QMainWindow, QWidget#root {{
     background-color: {BG};
 }}
 

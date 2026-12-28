@@ -11,8 +11,10 @@ Mỗi thao tác mở một kết nối riêng nên có thể gọi an toàn từ
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 import numpy as np
 
@@ -85,10 +87,23 @@ class Database:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Mở kết nối, tự commit/rollback và **luôn đóng** sau khi dùng.
+
+        Đóng ngay là bắt buộc trên Windows để file CSDL không bị giữ khóa khi
+        ứng dụng/test cần sao chép, đổi thư mục hoặc dọn file tạm.
+        """
         conn = sqlite3.connect(self.path, timeout=10.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     # ------------------------------------------------------------------ people
     def add_person(self, full_name: str, phone: str, embedding: np.ndarray) -> Person:
