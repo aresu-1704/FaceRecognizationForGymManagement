@@ -105,13 +105,22 @@ class CameraWorkerTests(unittest.TestCase):
         self.assertIn("Đã quét thành công!", result["statuses"])
         self.assertLess(result["elapsed"], 4.0)
 
-    def test_register_rejects_multiple_faces_until_cancelled(self):
-        capture = FakeCapture([self.images["group"]])
+    def test_register_prefers_largest_face_when_multiple(self):
+        import cv2
+
+        frame = cv2.resize(self.images["group"], None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        capture = FakeCapture([frame])
         worker = CameraWorker("register")
-        result = self._run(worker, capture, after_ms=450, action=worker.request_stop)
-        self.assertEqual(result["registered"], [])
+        result = self._run(worker, capture)
         self.assertEqual(result["failed"], [])
-        self.assertTrue(any("Chỉ để một khuôn mặt" in s for s in result["statuses"]))
+        self.assertEqual(len(result["registered"]), 1)
+        embedding = result["registered"][0]
+        # Lena có khuôn mặt lớn hơn (gần camera hơn) Messi phía sau -> phải đăng ký Lena.
+        self.assertGreater(float(embedding @ self._lena_emb()), 0.8)
+        self.assertGreater(
+            float(embedding @ self._lena_emb()),
+            float(embedding @ self._messi_emb()),
+        )
         self.assertEqual(result["stopped"], 1)
         self.assertTrue(capture.released)
 
@@ -338,6 +347,30 @@ class CameraWorkerTests(unittest.TestCase):
         # Sau khi đăng ký xong tự về xem trước: không phát registered lần nữa, camera vẫn mở.
         self.assertEqual(len(result["registered"]), 1)
         self.assertEqual(result["registered"][0].shape, (128,))
+        self.assertTrue(result["was_running"])
+        self.assertTrue(result["released"])
+
+    def test_live_register_prefers_largest_face_when_multiple(self):
+        import cv2
+
+        frame = cv2.resize(self.images["group"], None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        worker = LiveCameraWorker()
+        worker.start_registration()
+        result = self._run_live(
+            worker,
+            FakeCapture([frame]),
+            lambda out: len(out["registered"]) >= 1 and out["frames"] >= 20,
+            timeout=6.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(len(result["registered"]), 1)
+        embedding = result["registered"][0]
+        # Chỉ đăng ký khuôn mặt lớn nhất (Lena), bỏ qua Messi nhỏ phía sau.
+        self.assertGreater(float(embedding @ self._lena_emb()), 0.8)
+        self.assertGreater(
+            float(embedding @ self._lena_emb()),
+            float(embedding @ self._messi_emb()),
+        )
         self.assertTrue(result["was_running"])
         self.assertTrue(result["released"])
 

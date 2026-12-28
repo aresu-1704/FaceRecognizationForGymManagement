@@ -78,6 +78,18 @@ def _draw_face_box(image: np.ndarray, face: np.ndarray, color: tuple[int, int, i
         cv2.line(image, p2, p3, color, thickness, cv2.LINE_AA)
 
 
+def _largest_face_index(faces) -> int:
+    """Chỉ số khuôn mặt lớn nhất theo diện tích (người gần camera nhất)."""
+    best_idx = -1
+    best_area = -1.0
+    for idx, face in enumerate(faces):
+        area = float(face[2]) * float(face[3])
+        if area > best_area:
+            best_area = area
+            best_idx = idx
+    return best_idx
+
+
 def _largest_usable_face_index(faces, min_size: float = 32.0) -> int:
     """Chỉ số khuôn mặt lớn nhất (gần camera nhất) đủ lớn để nhận diện.
 
@@ -269,23 +281,22 @@ class CameraWorker(QThread):
                 self._publish(frame, faces, [])
                 continue
 
-            if len(faces) > 1:
-                stable = 0
-                self._emit_status("Chỉ để một khuôn mặt trong khung hình.")
-                self._publish(frame, faces, [_COLOR_DANGER] * len(faces))
-                continue
-
-            face = faces[0]
+            # Nhiều khuôn mặt: ưu tiên khuôn mặt lớn nhất (gần camera nhất).
+            face_idx = _largest_face_index(faces)
+            face = faces[face_idx]
+            colors = [_COLOR_NEUTRAL] * len(faces)
             if float(face[2]) < REGISTER_MIN_FACE_WIDTH:
                 stable = 0
                 self._emit_status("Lại gần camera hơn để khuôn mặt rõ hơn.")
-                self._publish(frame, faces, [_COLOR_WARNING])
+                colors[face_idx] = _COLOR_WARNING
+                self._publish(frame, faces, colors)
                 continue
 
             stable += 1
             if stable < REGISTER_STABLE_FRAMES:
                 self._emit_status("Giữ yên, đang quét khuôn mặt…")
-                self._publish(frame, faces, [_COLOR_WARNING])
+                colors[face_idx] = _COLOR_WARNING
+                self._publish(frame, faces, colors)
                 continue
 
             # Đủ số frame ổn định -> trích đặc trưng và kết thúc.
@@ -294,11 +305,13 @@ class CameraWorker(QThread):
             except FaceEngineError as exc:
                 stable = 0
                 self._emit_status(str(exc))
-                self._publish(frame, faces, [_COLOR_DANGER])
+                colors[face_idx] = _COLOR_DANGER
+                self._publish(frame, faces, colors)
                 continue
 
             self._emit_status("Đã quét thành công!")
-            self._publish(frame, faces, [_COLOR_SUCCESS])
+            colors[face_idx] = _COLOR_SUCCESS
+            self._publish(frame, faces, colors)
             if not self._cancel.is_set():
                 self.registered.emit(embedding)
             return
@@ -663,23 +676,23 @@ class LiveCameraWorker(QThread):
             self._publish(frame, faces, [])
             return
 
-        if len(faces) > 1:
-            self._register_stable = 0
-            self._emit_status("Chỉ để một khuôn mặt trong khung hình.")
-            self._publish(frame, faces, [_COLOR_DANGER] * len(faces))
-            return
-
-        face = faces[0]
+        # Nhiều khuôn mặt: ưu tiên khuôn mặt lớn nhất (gần camera nhất), bỏ qua
+        # các khuôn mặt nhỏ phía sau khi đăng ký.
+        face_idx = _largest_face_index(faces)
+        face = faces[face_idx]
+        colors = [_COLOR_NEUTRAL] * len(faces)
         if float(face[2]) < REGISTER_MIN_FACE_WIDTH:
             self._register_stable = 0
             self._emit_status("Lại gần camera hơn để khuôn mặt rõ hơn.")
-            self._publish(frame, faces, [_COLOR_WARNING])
+            colors[face_idx] = _COLOR_WARNING
+            self._publish(frame, faces, colors)
             return
 
         self._register_stable += 1
         if self._register_stable < REGISTER_STABLE_FRAMES:
             self._emit_status("Giữ yên, đang quét khuôn mặt…")
-            self._publish(frame, faces, [_COLOR_WARNING])
+            colors[face_idx] = _COLOR_WARNING
+            self._publish(frame, faces, colors)
             return
 
         try:
@@ -687,12 +700,14 @@ class LiveCameraWorker(QThread):
         except FaceEngineError as exc:
             self._register_stable = 0
             self._emit_status(str(exc))
-            self._publish(frame, faces, [_COLOR_DANGER])
+            colors[face_idx] = _COLOR_DANGER
+            self._publish(frame, faces, colors)
             return
 
         self._register_stable = 0
         self._emit_status("Đã quét thành công!")
-        self._publish(frame, faces, [_COLOR_SUCCESS])
+        colors[face_idx] = _COLOR_SUCCESS
+        self._publish(frame, faces, colors)
         if self._cancel.is_set() or self._snapshot()[1] != serial:
             return
         self._switch_to_preview(serial)

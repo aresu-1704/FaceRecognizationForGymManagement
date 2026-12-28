@@ -304,7 +304,8 @@ chỉ có tác dụng điều hướng về trang Nhận diện / đảm bảo c
 - **Đặc trưng**: SFace (`face_recognition_sface_2021dec.onnx`) → vector 128 chiều, chuẩn hoá L2.
 - **So khớp**: cosine similarity giữa khuôn mặt hiện tại và từng người trong CSDL. Ngưỡng mặc định **0.363** (khuyến nghị của model; càng tăng càng chặt). Nếu độ khớp cao nhất ≥ ngưỡng thì coi là khớp.
 - **Đăng ký**:
-  - Chỉ chấp nhận **đúng 1 khuôn mặt** trong khung hình; nhiều hơn 1 → nhắc “Chỉ để một khuôn mặt trong khung hình.”; không có mặt → nhắc đưa mặt vào giữa.
+  - Nếu khung hình có **nhiều khuôn mặt cùng lúc**, ứng dụng chỉ quét **khuôn mặt lớn nhất (gần camera
+    nhất)** và bỏ qua các khuôn mặt nhỏ phía sau; không có mặt → nhắc đưa mặt vào giữa.
   - Khuôn mặt phải rộng **≥ 120 px** (góc mặt trong ảnh camera 1280×720) để đủ chất lượng.
   - Cần **6 frame liên tiếp ổn định** (khoảng 0.3 giây) mới chốt và lưu.
   - Chỉ bắt đầu quét khi bấm **Bắt đầu quét khuôn mặt**; camera xem trước đã mở sẵn từ trước.
