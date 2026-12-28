@@ -1,8 +1,9 @@
 """Luồng camera + nhận diện (chạy nền, không làm treo giao diện).
 
 - ``LiveCameraWorker``: luồng camera **chạy liên tục** cho ứng dụng. Có thể đổi
-  chế độ bất cứ lúc nào (xem trước / nhận diện tự động / quét đăng ký) mà không
-  đóng camera; tự nhận diện khi có người mới và tự chờ người tiếp theo.
+  chế độ bất cứ lúc nào (xem trước / nhận diện một lần khi nhấn F9 / quét đăng
+  ký) mà không đóng camera; chế độ xem trước không chạy phát hiện khuôn mặt để
+  tiết kiệm CPU.
 - ``CameraWorker``: chế độ một lần (mở camera -> quét -> tắt camera), giữ lại để
   tương thích với tích hợp cũ và test.
 """
@@ -395,10 +396,13 @@ class LiveCameraWorker(QThread):
     """Luồng camera chạy liên tục, không tự tắt sau mỗi lần quét.
 
     Chế độ hoạt động có thể đổi bất cứ lúc nào từ UI thread:
-    - ``preview``   : chỉ phát khung hình camera (đăng ký chờ bấm nút / trang khác).
-    - ``recognize`` : tự động phát hiện người mới trong khung hình, nhận diện khi
-                      khớp 2 frame liên tiếp rồi phát ``recognized``; camera vẫn
-                      tiếp tục chạy và chờ người dùng tiếp theo.
+    - ``preview``   : chỉ phát khung hình camera, **không chạy phát hiện khuôn
+                      mặt** (trang Nhận diện chờ nhấn F9 / đăng ký chờ bấm nút).
+    - ``recognize`` : một phiên nhận diện do người dùng kích hoạt (F9): phát hiện
+                      khuôn mặt cho tới khi khớp 2 frame liên tiếp hoặc hết thời
+                      gian chờ, phát ``recognized`` rồi tự trở về ``preview``.
+                      Nếu có nhiều khuôn mặt, ưu tiên khuôn mặt lớn nhất (gần
+                      camera nhất).
     - ``register``  : quét khuôn mặt cho tới khi đủ frame ổn định, phát
                       ``registered`` rồi tự trở về ``preview``.
 
@@ -412,9 +416,6 @@ class LiveCameraWorker(QThread):
     failed = Signal(str)
     camera_ready = Signal()
     stopped = Signal()
-
-    # Số frame liên tiếp không có mặt để coi là người dùng đã rời khung hình.
-    _REARM_ABSENCE_FRAMES = 6
 
     def __init__(
         self,
@@ -446,15 +447,10 @@ class LiveCameraWorker(QThread):
         self._register_serial = -1
         self._register_stable = 0
         self._recognize_serial = -1
-        self._recognize_armed = True
         self._recognize_confirm_id = None
         self._recognize_confirm_count = 0
-        self._recognize_next_id = None
-        self._recognize_next_count = 0
-        self._recognize_absence = 0
-        self._recognize_face_since: float | None = None
+        self._recognize_started_at = 0.0
         self._recognize_best_score = 0.0
-        self._recognize_last_person_id = None
 
     # ------------------------------------------------------------------ API
     def request_stop(self) -> None:
@@ -480,7 +476,7 @@ class LiveCameraWorker(QThread):
         match_threshold: float | None = None,
         window_sec: float | None = None,
     ) -> None:
-        """Bật chế độ tự động nhận diện liên tục."""
+        """Bắt đầu một phiên nhận diện (khi nhấn F9); tự về xem trước sau kết quả."""
         with self._lock:
             self._mode = "recognize"
             self._mode_serial += 1
@@ -660,7 +656,8 @@ class LiveCameraWorker(QThread):
 
     # --------------------------------------------------------------- modes
     def _run_live_preview(self, frame: np.ndarray) -> None:
-        self._emit_status("Camera đang hoạt động.")
+        # Chỉ phát khung hình, KHÔNG gọi engine.detect để tránh tốn CPU liên tục.
+        self._emit_status("Camera đang hoạt động. Nhấn F9 để nhận diện.")
         self._publish(frame, [], [])
 
     def _run_live_register(self, frame: np.ndarray, engine: FaceEngine, serial: int) -> None:
@@ -733,6 +730,23 @@ class LiveCameraWorker(QThread):
         person, score = engine.best_match(embedding, people, match_threshold=threshold)
         return person, score, idx
 
+    def _finish_live_recognition(
+        self,
+        serial: int,
+        person,
+        score: float,
+        reason: str,
+    ) -> None:
+        """Kết thúc phiên F9 hiện tại: về xem trước (ngừng detect) rồi báo kết quả."""
+        if self._cancel.is_set():
+            return
+        with self._lock:
+            if self._mode != "recognize" or self._mode_serial != serial:
+                return
+            self._mode = "preview"
+            self._mode_serial += 1
+        self.recognized.emit(person, max(0.0, float(score)), reason)
+
     def _run_live_recognize(
         self,
         frame: np.ndarray,
@@ -742,154 +756,75 @@ class LiveCameraWorker(QThread):
         threshold: float,
         window: float,
     ) -> None:
+        now = time.monotonic()
         if self._recognize_serial != serial:
             self._recognize_serial = serial
-            self._recognize_armed = True
             self._recognize_confirm_id = None
             self._recognize_confirm_count = 0
-            self._recognize_next_id = None
-            self._recognize_next_count = 0
-            self._recognize_absence = 0
-            self._recognize_face_since = None
+            self._recognize_started_at = now
             self._recognize_best_score = 0.0
-            self._recognize_last_person_id = None
 
         faces = engine.detect(frame)
         colors = [_COLOR_NEUTRAL] * len(faces)
-        now = time.monotonic()
+        timed_out = (now - self._recognize_started_at) >= window
 
         if len(faces) == 0:
             self._recognize_confirm_id = None
             self._recognize_confirm_count = 0
-            self._recognize_face_since = None
-            best_person, best_sim, best_idx = None, -1.0, -1
-        else:
-            best_person, best_sim, best_idx = self._match_faces(
-                engine, frame, faces, people, threshold
-            )
-
-        if self._recognize_armed:
-            if len(faces) == 0:
-                self._recognize_absence = 0
-                self._recognize_next_id = None
-                self._recognize_next_count = 0
-                self._emit_status("Đang tìm khuôn mặt trong khung hình…")
+            if timed_out:
+                self._emit_status("Không phát hiện khuôn mặt trong khung hình.")
                 self._publish(frame, faces, colors)
+                self._finish_live_recognition(serial, None, 0.0, _REASON_NO_FACE)
                 return
+            self._emit_status("Đang tìm khuôn mặt trong khung hình…")
+            self._publish(frame, faces, colors)
+            return
 
-            if not people:
-                self._recognize_armed = False
-                self._recognize_last_person_id = None
-                self._recognize_absence = 0
-                self._emit_status("Chưa có dữ liệu sinh trắc trong ứng dụng.")
+        if not people:
+            self._emit_status("Chưa có dữ liệu sinh trắc trong ứng dụng.")
+            self._publish(frame, faces, colors)
+            self._finish_live_recognition(serial, None, 0.0, "empty_database")
+            return
+
+        best_person, best_sim, best_idx = self._match_faces(
+            engine, frame, faces, people, threshold
+        )
+        if best_sim > self._recognize_best_score:
+            self._recognize_best_score = best_sim
+
+        if best_person is not None and best_idx >= 0:
+            colors[best_idx] = _COLOR_WARNING
+            person_id = getattr(best_person, "id", None)
+            if self._recognize_confirm_id == person_id:
+                self._recognize_confirm_count += 1
+            else:
+                self._recognize_confirm_id = person_id
+                self._recognize_confirm_count = 1
+            if self._recognize_confirm_count >= RECOGNITION_CONFIRM_FRAMES:
+                colors[best_idx] = _COLOR_SUCCESS
+                name = getattr(best_person, "full_name", "")
+                self._emit_status(f"Xin chào {name}!" if name else "Nhận diện thành công!")
                 self._publish(frame, faces, colors)
-                if not self._cancel.is_set() and self._snapshot()[1] == serial:
-                    self.recognized.emit(None, 0.0, "empty_database")
+                self._finish_live_recognition(serial, best_person, best_sim, "matched")
                 return
-
-            if best_sim > self._recognize_best_score:
-                self._recognize_best_score = best_sim
-
-            if best_person is not None and best_idx >= 0:
-                colors[best_idx] = _COLOR_WARNING
-                person_id = getattr(best_person, "id", None)
-                if self._recognize_confirm_id == person_id:
-                    self._recognize_confirm_count += 1
-                else:
-                    self._recognize_confirm_id = person_id
-                    self._recognize_confirm_count = 1
-                if self._recognize_confirm_count >= RECOGNITION_CONFIRM_FRAMES:
-                    colors[best_idx] = _COLOR_SUCCESS
-                    name = getattr(best_person, "full_name", "")
-                    self._emit_status(f"Xin chào {name}!" if name else "Nhận diện thành công!")
-                    self._publish(frame, faces, colors)
-                    self._recognize_armed = False
-                    self._recognize_last_person_id = person_id
-                    self._recognize_absence = 0
-                    self._recognize_confirm_id = None
-                    self._recognize_confirm_count = 0
-                    self._recognize_next_id = None
-                    self._recognize_next_count = 0
-                    self._recognize_face_since = None
-                    if not self._cancel.is_set() and self._snapshot()[1] == serial:
-                        self.recognized.emit(best_person, max(0.0, best_sim), "matched")
-                    return
-                self._emit_status("Đang xác minh khuôn mặt…")
-            else:
-                self._recognize_confirm_id = None
-                self._recognize_confirm_count = 0
-                if self._recognize_face_since is None:
-                    self._recognize_face_since = now
-                if now - self._recognize_face_since >= window:
-                    self._recognize_armed = False
-                    self._recognize_last_person_id = None
-                    self._recognize_absence = 0
-                    self._recognize_next_id = None
-                    self._recognize_next_count = 0
-                    self._recognize_face_since = None
-                    self._emit_status("Khuôn mặt chưa có trong dữ liệu — chờ người dùng tiếp theo…")
-                    self._publish(frame, faces, colors)
-                    if not self._cancel.is_set() and self._snapshot()[1] == serial:
-                        self.recognized.emit(None, max(0.0, self._recognize_best_score), "no_match")
-                    return
-                self._emit_status("Khuôn mặt chưa có trong dữ liệu — tiếp tục quét…")
+            self._emit_status("Đang xác minh khuôn mặt…")
         else:
-            # Đã có kết quả cho người hiện tại: chỉ nhận diện lại khi người đó rời đi
-            # hoặc một người khác (đã đăng ký) xuất hiện.
-            if best_person is not None and best_idx >= 0:
-                person_id = getattr(best_person, "id", None)
-                if person_id == self._recognize_last_person_id:
-                    # Vẫn là người vừa được nhận diện -> chưa cho quét lại.
-                    self._recognize_absence = 0
-                    self._recognize_next_id = None
-                    self._recognize_next_count = 0
-                else:
-                    self._recognize_absence = 0
-                    colors[best_idx] = _COLOR_WARNING
-                    if self._recognize_next_id == person_id:
-                        self._recognize_next_count += 1
-                    else:
-                        self._recognize_next_id = person_id
-                        self._recognize_next_count = 1
-                    if self._recognize_next_count >= RECOGNITION_CONFIRM_FRAMES:
-                        colors[best_idx] = _COLOR_SUCCESS
-                        name = getattr(best_person, "full_name", "")
-                        self._emit_status(f"Xin chào {name}!" if name else "Nhận diện thành công!")
-                        self._publish(frame, faces, colors)
-                        self._recognize_last_person_id = person_id
-                        self._recognize_absence = 0
-                        self._recognize_next_id = None
-                        self._recognize_next_count = 0
-                        if not self._cancel.is_set() and self._snapshot()[1] == serial:
-                            self.recognized.emit(best_person, max(0.0, best_sim), "matched")
-                        return
-            else:
-                self._recognize_next_id = None
-                self._recognize_next_count = 0
-                # Người vừa được nhận diện phải thực sự rời khung hình thì mới cho
-                # nhận diện lại. Vẫn đếm vắng mặt dù trong khung còn khuôn mặt khác
-                # (người phía sau, ảnh nền, khuôn mặt quá nhỏ...) để không bị kẹt
-                # ở trạng thái "đã nhận diện rồi".
-                still_current_unknown = (
-                    self._recognize_last_person_id is None and best_idx >= 0
+            self._recognize_confirm_id = None
+            self._recognize_confirm_count = 0
+            if timed_out:
+                self._emit_status("Khuôn mặt chưa có trong dữ liệu.")
+                self._publish(frame, faces, colors)
+                self._finish_live_recognition(
+                    serial, None, self._recognize_best_score, _REASON_NO_MATCH
                 )
-                if still_current_unknown:
-                    self._recognize_absence = 0
-                else:
-                    self._recognize_absence += 1
-                    if self._recognize_absence >= self._REARM_ABSENCE_FRAMES:
-                        self._recognize_armed = True
-                        self._recognize_last_person_id = None
-                        self._recognize_absence = 0
-                        self._recognize_confirm_id = None
-                        self._recognize_confirm_count = 0
-                        self._recognize_next_id = None
-                        self._recognize_next_count = 0
-                        self._recognize_face_since = None
-                        self._recognize_best_score = 0.0
-                        self._emit_status("Đang tìm khuôn mặt trong khung hình…")
-                        self._publish(frame, faces, colors)
-                        return
-            self._emit_status("Đã ghi nhận kết quả. Đang chờ người dùng tiếp theo…")
+                return
+            self._emit_status("Khuôn mặt chưa có trong dữ liệu — tiếp tục quét…")
+
+        if timed_out:
+            self._publish(frame, faces, colors)
+            self._finish_live_recognition(
+                serial, None, self._recognize_best_score, _REASON_NO_MATCH
+            )
+            return
 
         self._publish(frame, faces, colors)

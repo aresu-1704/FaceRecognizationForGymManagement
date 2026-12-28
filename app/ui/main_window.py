@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
 
         # Trạng thái runtime
         self._state = _STATE_IDLE
+        self._recognizing = False
         self._camera_enabled = bool(start_camera)
         self._camera_worker: LiveCameraWorker | None = None
         self._closing = False
@@ -123,6 +124,10 @@ class MainWindow(QMainWindow):
         # Esc = hủy quét đăng ký (camera vẫn mở liên tục)
         self._esc = QShortcut(QKeySequence("Escape"), self)
         self._esc.activated.connect(self._cancel_active)
+
+        # F9 = bắt đầu một phiên nhận diện (chỉ lúc này mới chạy detect khuôn mặt).
+        self._f9 = QShortcut(QKeySequence("F9"), self)
+        self._f9.activated.connect(self.trigger_recognition)
 
         # Camera mở liên tục ngay khi ứng dụng khởi động.
         if self._camera_enabled:
@@ -473,6 +478,7 @@ class MainWindow(QMainWindow):
     def _restart_camera_worker(self) -> None:
         old = self._camera_worker
         self._camera_worker = None
+        self._recognizing = False
         if old is not None:
             old.request_stop()
             old.wait(2500)
@@ -481,22 +487,24 @@ class MainWindow(QMainWindow):
             self._start_camera_worker()
 
     def _sync_worker_mode(self) -> None:
-        """Đồng bộ chế độ camera theo trang hiện tại."""
+        """Đồng bộ chế độ camera theo trang hiện tại.
+
+        Ở trang Nhận diện, camera chỉ ở chế độ xem trước (không detect) cho tới
+        khi người dùng nhấn F9.
+        """
         worker = self._camera_worker
         if worker is None or self._state == _STATE_REGISTERING:
             return
-        cfg = self.config
         if self._current_key == "recognize":
-            try:
-                people = self.db.list_people()
-            except Exception:  # noqa: BLE001
-                people = list(getattr(self, "_people_cache", []))
-            worker.start_recognition(people, cfg.match_threshold, cfg.recognition_window_sec)
-            self.recognize_page.set_running()
+            self._recognizing = False
+            worker.show_preview()
+            self.recognize_page.set_idle()
         elif self._current_key == "register":
+            self._recognizing = False
             worker.show_preview()
             self.register_page.set_preview_ready()
         else:
+            self._recognizing = False
             worker.show_preview()
 
     def _on_frame(self, image) -> None:
@@ -516,7 +524,10 @@ class MainWindow(QMainWindow):
     def _on_camera_ready(self) -> None:
         self._set_camera_indicator("on")
         if self._current_key == "recognize":
-            self.recognize_page.set_running()
+            if self._recognizing:
+                self.recognize_page.set_running()
+            else:
+                self.recognize_page.set_idle()
         elif self._current_key == "register" and self._state == _STATE_IDLE:
             self.register_page.set_preview_ready()
 
@@ -528,6 +539,7 @@ class MainWindow(QMainWindow):
                 worker.deleteLater()
             return
         self._camera_worker = None
+        self._recognizing = False
         if isinstance(worker, LiveCameraWorker):
             worker.wait(1000)
             worker.deleteLater()
@@ -535,25 +547,39 @@ class MainWindow(QMainWindow):
 
     # =============================================================== NHẬN DIỆN
     def trigger_recognition(self) -> None:
-        """Đảm bảo camera đang mở và trang Nhận diện đang chạy liên tục.
+        """Bắt đầu một phiên nhận diện mới (phím F9).
 
-        Giữ lại để tương thích với tích hợp bên ngoài (nút vật lý nếu có);
-        camera vốn đã luôn mở sẵn nên không cần kích hoạt thủ công.
+        Camera vẫn luôn mở; chỉ khi gọi hàm này (hoặc nhấn F9) ứng dụng mới chạy
+        phát hiện khuôn mặt cho tới khi có kết quả / hết thời gian chờ, sau đó
+        tự trở về xem trước để tiết kiệm CPU.
         """
+        if self._state == _STATE_REGISTERING:
+            return
         if self._current_key != "recognize":
             self._goto("recognize")
-        elif self._camera_worker is None and self._camera_enabled and not self._closing:
+        if self._camera_worker is None and self._camera_enabled and not self._closing:
             self._start_camera_worker()
-        elif self._camera_worker is not None and self._state == _STATE_IDLE:
-            self._sync_worker_mode()
+        worker = self._camera_worker
+        if worker is None or self._current_key != "recognize":
+            return
+        try:
+            people = self.db.list_people()
+        except Exception:  # noqa: BLE001
+            people = list(getattr(self, "_people_cache", []))
+        cfg = self.config
+        self._recognizing = True
+        worker.start_recognition(people, cfg.match_threshold, cfg.recognition_window_sec)
+        self.recognize_page.set_running()
 
     def on_physical_signal(self) -> None:
-        """Điểm nối cho nút tín hiệu vật lý trong tương lai."""
+        """Điểm nối cho nút tín hiệu vật lý / phím F9."""
         self.trigger_recognition()
 
     def _on_recognized(self, person, confidence: float, reason: str) -> None:
+        self._recognizing = False
         if self._current_key != "recognize" or self._state == _STATE_REGISTERING:
             return
+        self.recognize_page.set_idle()
         self._handle_recognition_result(person, confidence, reason)
 
     def _handle_recognition_result(self, person: Person | None, confidence: float, reason: str) -> None:
@@ -709,6 +735,7 @@ class MainWindow(QMainWindow):
         self._cancel_requested = False
 
     def _on_failed(self, message: str) -> None:
+        self._recognizing = False
         if self._state == _STATE_REGISTERING:
             self._finish_registration()
             self.register_page.set_scan_error(message)

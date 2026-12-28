@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import unittest
+from unittest.mock import patch
 
 from tests._qt import ensure_app
 
@@ -11,6 +12,7 @@ from PySide6.QtCore import QEventLoop, QTimer
 
 from app.camera_worker import CameraWorker, LiveCameraWorker
 from app.database import Person
+from app.face_engine import FaceEngine
 from tests._helpers import load_images
 
 
@@ -270,18 +272,33 @@ class CameraWorkerTests(unittest.TestCase):
         self.assertTrue(result["released"])
         self.assertTrue(result["stopped"])
 
-    def test_live_recognize_keeps_camera_on_and_detects_new_person_after_absence(self):
+    def test_live_preview_does_not_run_face_detection(self):
+        capture = FakeCapture([self.images["lena"]])
+        worker = LiveCameraWorker()
+        with patch.object(
+            FaceEngine,
+            "detect",
+            side_effect=AssertionError("Không được detect khi chỉ xem trước"),
+        ):
+            result = self._run_live(worker, capture, lambda out: out["frames"] >= 5, timeout=4.0)
+        self.assertEqual(result["failed"], [])
+        self.assertGreaterEqual(result["frames"], 5)
+        self.assertTrue(result["released"])
+
+    def test_live_recognize_session_ends_after_result_and_next_trigger_recognizes_again(self):
         known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
-        pattern = [self.images["lena"]] * 10 + [self.images["blank"]] * 10
-        capture = FakeCapture(pattern)
+        capture = FakeCapture([self.images["lena"]])
         worker = LiveCameraWorker(known_people=known, window_sec=5.0, match_threshold=0.363)
         worker.start_recognition(known, 0.363, 5.0)
-        result = self._run_live(
-            worker,
-            capture,
-            lambda out: len(out["recognized"]) >= 2,
-            timeout=8.0,
-        )
+
+        def until(out):
+            if len(out["recognized"]) >= 1 and not out.get("retriggered"):
+                out["retriggered"] = True
+                # Phiên trước đã kết thúc và về xem trước; F9 lần nữa phải nhận diện lại.
+                worker.start_recognition(known, 0.363, 5.0)
+            return len(out["recognized"]) >= 2
+
+        result = self._run_live(worker, capture, until, timeout=8.0)
         self.assertEqual(result["failed"], [])
         self.assertGreaterEqual(len(result["recognized"]), 2)
         for person, score, reason in result["recognized"][:2]:
@@ -293,34 +310,22 @@ class CameraWorkerTests(unittest.TestCase):
         self.assertTrue(result["released"])
         self.assertTrue(result["stopped"])
 
-    def test_live_recognize_rearms_after_person_leaves_even_if_another_face_remains(self):
+    def test_live_recognize_without_face_times_out_with_no_face(self):
         known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
-        # An rời khung hình nhưng vẫn còn khuôn mặt người khác (chưa đăng ký) trong
-        # khung hình, sau đó An quay lại -> vẫn phải được nhận diện lại.
-        pattern = (
-            [self.images["lena"]] * 10
-            + [self.images["messi_big"]] * 10
-            + [self.images["lena"]] * 10
-        )
-        capture = FakeCapture(pattern)
-        worker = LiveCameraWorker(known_people=known, window_sec=5.0, match_threshold=0.363)
-        worker.start_recognition(known, 0.363, 5.0)
+        worker = LiveCameraWorker(known_people=known, window_sec=0.6)
+        worker.start_recognition(known, 0.363, 0.6)
         result = self._run_live(
             worker,
-            capture,
-            lambda out: len(out["recognized"]) >= 2,
-            timeout=10.0,
+            FakeCapture([self.images["blank"]]),
+            lambda out: len(out["recognized"]) >= 1,
+            timeout=5.0,
         )
         self.assertEqual(result["failed"], [])
-        self.assertGreaterEqual(len(result["recognized"]), 2)
-        for person, score, reason in result["recognized"][:2]:
-            self.assertEqual(reason, "matched")
-            self.assertIsNotNone(person)
-            self.assertEqual(person.id, 7)
-            self.assertGreaterEqual(score, 0.363)
+        self.assertEqual(len(result["recognized"]), 1)
+        person, _score, reason = result["recognized"][0]
+        self.assertIsNone(person)
+        self.assertEqual(reason, "no_face")
         self.assertTrue(result["was_running"])
-        self.assertTrue(result["released"])
-        self.assertTrue(result["stopped"])
 
     def test_live_recognize_same_person_standing_still_is_not_reported_repeatedly(self):
         known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
@@ -329,6 +334,7 @@ class CameraWorkerTests(unittest.TestCase):
         worker.start_recognition(known, 0.363, 5.0)
         result = self._run_live(worker, capture, lambda out: out["frames"] >= 30, timeout=6.0)
         self.assertEqual(result["failed"], [])
+        # Chỉ nhận diện đúng 1 lần cho tới khi có lệnh F9 mới.
         self.assertEqual(len(result["recognized"]), 1)
         self.assertEqual(result["recognized"][0][2], "matched")
         self.assertTrue(result["was_running"])

@@ -316,10 +316,12 @@ class GuiSmokeTests(unittest.TestCase):
             "progress",
         ):
             self.assertFalse(hasattr(page, removed), removed)
-        # Không còn phím tắt F9 kích hoạt nhận diện.
+        # Phím F9 kích hoạt một phiên nhận diện; Esc hủy quét đăng ký.
         shortcuts = [s.key().toString() for s in w.findChildren(QShortcut)]
-        self.assertNotIn("F9", shortcuts)
+        self.assertIn("F9", shortcuts)
         self.assertIn("Esc", shortcuts)
+        self.assertIn("Nhấn F9", page.status_label.text())
+        self.assertEqual(page.mode_pill.text(), "Sẵn sàng")
 
     # --------------------------------------------------------------- đăng ký
     def test_register_form_validation_does_not_open_camera(self):
@@ -873,8 +875,10 @@ class GuiSmokeTests(unittest.TestCase):
                 self._flush()
                 fake = FakeLiveWorker.created[-1]
                 self.assertTrue(fake.started)
-                # Mở ứng dụng là camera tự bật ở chế độ nhận diện liên tục.
-                self.assertEqual(fake.modes[-1], "recognize")
+                # Mở ứng dụng là camera tự bật nhưng chỉ xem trước (không detect),
+                # chờ người dùng nhấn F9 mới nhận diện.
+                self.assertEqual(fake.modes[-1], "preview")
+                self.assertIn("Nhấn F9", w2.recognize_page.status_label.text())
                 self.assertEqual(w2.cam_label.text(), "Camera: Đang mở…")
 
                 # Sang trang Thêm người: camera vẫn mở (xem trước), chưa quét.
@@ -928,22 +932,35 @@ class GuiSmokeTests(unittest.TestCase):
                 w2.deleteLater()
                 self._flush()
 
-    def test_continuous_recognition_triggers_existing_auth_flow_without_button(self):
+    def test_f9_triggers_recognition_session_and_existing_auth_flow(self):
         w = self.window
         w._goto("recognize")
         fake = FakeLiveWorker(parent=w)
         fake.recognized.connect(w._on_recognized)
         w._camera_worker = fake
         w._goto("recognize")
-        self.assertEqual(fake.modes[-1], "recognize")
+        # Vào trang Nhận diện chỉ xem trước, chưa detect.
+        self.assertEqual(fake.modes[-1], "preview")
+        self.assertIn("Nhấn F9", w.recognize_page.status_label.text())
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
+
         person = self._add_person("Nguyễn Văn An", "0912345678")
         calls = self._capture_verify()
-        # Camera tự phát hiện người mới -> gọi luồng xác thực hiện có.
+        # Nhấn F9 -> bắt đầu phiên nhận diện.
+        w._f9.activated.emit()
+        self._flush()
+        self.assertEqual(fake.modes[-1], "recognize")
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Đang quét")
+        self.assertIn("Đang quét", w.recognize_page.status_label.text())
+
+        # Có kết quả -> gọi luồng xác thực hiện có và trở về trạng thái chờ F9.
         fake.recognized.emit(person, 0.91, "matched")
         self._flush()
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["name"], "Nguyễn Văn An")
         self.assertEqual(w.recognize_page.result_title.text(), "Đang xác thực…")
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
+        self.assertIn("Nhấn F9", w.recognize_page.status_label.text())
         eid, seq = calls[0]["event_id"], calls[0]["seq"]
         w._on_api_done(
             eid,
@@ -952,6 +969,16 @@ class GuiSmokeTests(unittest.TestCase):
         )
         self._flush()
         self.assertEqual(w.recognize_page.result_pill.text(), "Xác thực thành công")
+
+        # Nhấn F9 lần nữa phải bắt đầu phiên mới và nhận diện lại cùng người.
+        w._f9.activated.emit()
+        self._flush()
+        self.assertEqual(fake.modes[-1], "recognize")
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Đang quét")
+        fake.recognized.emit(person, 0.91, "matched")
+        self._flush()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
         w._camera_worker = None
 
 
