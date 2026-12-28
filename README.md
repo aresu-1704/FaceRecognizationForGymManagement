@@ -256,8 +256,9 @@ Không có cấu hình URL/header/timeout trong ứng dụng hay in `config.json
   `camera_error` báo **Xác thực thất bại** kèm lý do và **Vui lòng thử lại.** (pill *Thất bại*),
   đồng thời ghi Nhật ký không gọi API.
 - Khi không có ai trước camera, ứng dụng chỉ hiển thị trạng thái chờ và **không** ghi thêm sự kiện
-  lỗi liên tục. Sau khi đã xử lý một người, ứng dụng chờ người đó rời khung hình (hoặc một người
-  khác xuất hiện) rồi mới nhận diện/ghi log cho người tiếp theo.
+  lỗi liên tục. Sau khi đã xử lý một người, ứng dụng chờ người đó rời khung hình (kể cả khi còn
+  khuôn mặt khác trong khung) hoặc một người khác xuất hiện rồi mới nhận diện/ghi log cho người
+  tiếp theo.
 
 ### Nhật ký gọi API (chỉ admin)
 
@@ -313,8 +314,9 @@ chỉ có tác dụng điều hướng về trang Nhận diện / đảm bảo c
   - Nếu khung hình có **nhiều khuôn mặt cùng lúc**, ứng dụng chỉ xét **khuôn mặt lớn nhất (gần camera
     nhất)** và bỏ qua các khuôn mặt nhỏ phía sau để tránh nhận diện nhầm người ở xa.
   - Sau khi đã xử lý một người, ứng dụng **tạm khóa** kết quả cho người đó để tránh gọi API / ghi log
-    lặp lại; chỉ nhận diện lại khi người đó rời khung hình (vài frame không có mặt) hoặc một người
-    khác đã đăng ký xuất hiện (khớp 2 frame liên tiếp).
+    lặp lại; chỉ nhận diện lại khi người đó rời khung hình vài frame liên tiếp (kể cả khi khung hình
+    vẫn còn khuôn mặt người khác / ảnh nền) hoặc một người khác đã đăng ký xuất hiện (khớp 2 frame
+    liên tiếp).
   - Khuôn mặt lạ (không có trong dữ liệu sinh trắc) được quét tối đa `recognition_window_sec` giây
     (mặc định **10 giây**, đặt trong Cài đặt với nhãn **Thời gian chờ khuôn mặt lạ**) rồi báo
     **Người dùng không tồn tại** một lần và chờ người tiếp theo.

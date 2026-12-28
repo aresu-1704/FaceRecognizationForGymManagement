@@ -284,6 +284,35 @@ class CameraWorkerTests(unittest.TestCase):
         self.assertTrue(result["released"])
         self.assertTrue(result["stopped"])
 
+    def test_live_recognize_rearms_after_person_leaves_even_if_another_face_remains(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        # An rời khung hình nhưng vẫn còn khuôn mặt người khác (chưa đăng ký) trong
+        # khung hình, sau đó An quay lại -> vẫn phải được nhận diện lại.
+        pattern = (
+            [self.images["lena"]] * 10
+            + [self.images["messi_big"]] * 10
+            + [self.images["lena"]] * 10
+        )
+        capture = FakeCapture(pattern)
+        worker = LiveCameraWorker(known_people=known, window_sec=5.0, match_threshold=0.363)
+        worker.start_recognition(known, 0.363, 5.0)
+        result = self._run_live(
+            worker,
+            capture,
+            lambda out: len(out["recognized"]) >= 2,
+            timeout=10.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertGreaterEqual(len(result["recognized"]), 2)
+        for person, score, reason in result["recognized"][:2]:
+            self.assertEqual(reason, "matched")
+            self.assertIsNotNone(person)
+            self.assertEqual(person.id, 7)
+            self.assertGreaterEqual(score, 0.363)
+        self.assertTrue(result["was_running"])
+        self.assertTrue(result["released"])
+        self.assertTrue(result["stopped"])
+
     def test_live_recognize_same_person_standing_still_is_not_reported_repeatedly(self):
         known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
         capture = FakeCapture([self.images["lena"]])
