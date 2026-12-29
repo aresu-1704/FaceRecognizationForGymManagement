@@ -1,4 +1,4 @@
-"""Trang "Cài đặt": Auth API tự động + nhật ký gọi API, camera, dữ liệu."""
+"""Trang "Cài đặt": Auth API tự động + nhật ký gọi API, camera, MongoDB Atlas, sao lưu/nhập dữ liệu."""
 
 from __future__ import annotations
 
@@ -57,8 +57,11 @@ def _field(label: str, widget: QWidget) -> QWidget:
 
 class SettingsPage(QWidget):
     save_requested = Signal(object)
-    open_data_dir_requested = Signal()
+    test_connection_requested = Signal()
     refresh_api_log_requested = Signal()
+    backup_requested = Signal()
+    legacy_import_requested = Signal(str)
+    backup_import_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -184,44 +187,110 @@ class SettingsPage(QWidget):
         cam_lay.addLayout(cam_row)
         col.addWidget(cam_card)
 
-        # ----------------------------------------------------------- Card dữ liệu
-        data_card = Card()
-        d_lay = QVBoxLayout(data_card)
-        d_lay.setContentsMargins(20, 12, 20, 12)
-        d_lay.setSpacing(8)
-        d_lay.addWidget(make_label("DỮ LIỆU SINH TRẮC", "section"))
+        # ------------------------------------------------- Card MongoDB Atlas
+        mongo_card = Card()
+        m_lay = QVBoxLayout(mongo_card)
+        m_lay.setContentsMargins(20, 12, 20, 12)
+        m_lay.setSpacing(8)
+        m_lay.addWidget(make_label("MONGODB ATLAS", "section"))
 
-        self.storage_edit = QLineEdit()
-        self.storage_edit.setPlaceholderText("Để trống để dùng thư mục dữ liệu mặc định")
-        self.storage_edit.setToolTip(
-            "Thư mục chứa file facegate.db (đặc trưng khuôn mặt + nhật ký). "
-            "Bấm Lưu cài đặt để áp dụng."
+        self.mongodb_uri_edit = QLineEdit()
+        self.mongodb_uri_edit.setPlaceholderText(
+            "mongodb+srv://<user>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority"
         )
-        self.choose_dir_btn = QPushButton("Chọn thư mục…")
-        self.choose_dir_btn.setObjectName("ghost")
-        self.choose_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_dir_btn = QPushButton("Mở thư mục dữ liệu")
-        self.open_dir_btn.setObjectName("ghost")
-        self.open_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mongodb_uri_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.mongodb_uri_edit.setToolTip(
+            "Chuỗi kết nối MongoDB Atlas (connection string). Thông tin đăng nhập được lưu trong "
+            "config.json trên máy này; hãy bảo vệ tệp cấu hình."
+        )
+        self.mongodb_db_edit = QLineEdit()
+        self.mongodb_db_edit.setPlaceholderText("facegate")
+        self.mongodb_db_edit.setToolTip("Tên cơ sở dữ liệu MongoDB Atlas dùng cho FaceGate.")
 
-        path_box = QWidget()
-        path_row = QHBoxLayout(path_box)
-        path_row.setContentsMargins(0, 0, 0, 0)
-        path_row.setSpacing(10)
-        path_row.addWidget(self.storage_edit, 1)
-        path_row.addWidget(self.choose_dir_btn, 0)
-        path_row.addWidget(self.open_dir_btn, 0)
-        d_lay.addWidget(_field("THƯ MỤC LƯU DỮ LIỆU SINH TRẮC", path_box))
-        d_lay.addWidget(
+        mongo_row = QHBoxLayout()
+        mongo_row.setSpacing(16)
+        mongo_row.addWidget(_field("CHUỖI KẾT NỐI MONGODB ATLAS", self.mongodb_uri_edit), 3)
+        mongo_row.addWidget(_field("TÊN CƠ SỞ DỮ LIỆU", self.mongodb_db_edit), 1)
+        m_lay.addLayout(mongo_row)
+
+        mongo_status_row = QHBoxLayout()
+        mongo_status_row.setSpacing(10)
+        self.test_connection_btn = QPushButton("Kiểm tra kết nối")
+        self.test_connection_btn.setObjectName("ghost")
+        self.test_connection_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.test_connection_btn.setToolTip("Thử kết nối tới MongoDB Atlas với thông tin đang nhập.")
+        self.connection_status = make_label("", "hintDim", wrap=True)
+        mongo_status_row.addWidget(self.test_connection_btn, 0)
+        mongo_status_row.addWidget(self.connection_status, 1)
+        m_lay.addLayout(mongo_status_row)
+        m_lay.addWidget(
             make_label(
-                "File facegate.db (đặc trưng khuôn mặt + nhật ký) nằm trong thư mục này. "
-                "Khi đổi sang thư mục mới chưa có dữ liệu, dữ liệu hiện tại sẽ được sao chép sang; "
-                "bản cũ vẫn được giữ nguyên.",
+                "Toàn bộ hồ sơ khuôn mặt (vector SFace) và nhật ký được lưu trên MongoDB Atlas, "
+                "không còn file facegate.db cục bộ. Bấm Lưu cài đặt để áp dụng kết nối mới.",
                 "hintDim",
                 wrap=True,
             )
         )
-        col.addWidget(data_card)
+        col.addWidget(mongo_card)
+
+        # ------------------------------------------- Card sao lưu & nhập dữ liệu
+        backup_card = Card()
+        b_lay = QVBoxLayout(backup_card)
+        b_lay.setContentsMargins(20, 12, 20, 12)
+        b_lay.setSpacing(8)
+        b_lay.addWidget(make_label("SAO LƯU & NHẬP DỮ LIỆU", "section"))
+
+        self.backup_dir_edit = QLineEdit()
+        self.backup_dir_edit.setPlaceholderText(
+            "Để trống để lưu bản sao lưu vào thư mục dữ liệu FaceGate"
+        )
+        self.backup_dir_edit.setToolTip("Thư mục lưu các tệp sao lưu JSON khi bấm Sao lưu ngay.")
+        self.choose_backup_dir_btn = QPushButton("Chọn thư mục…")
+        self.choose_backup_dir_btn.setObjectName("ghost")
+        self.choose_backup_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.backup_btn = QPushButton("Sao lưu ngay")
+        self.backup_btn.setObjectName("primary")
+        self.backup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        backup_row_box = QWidget()
+        backup_row = QHBoxLayout(backup_row_box)
+        backup_row.setContentsMargins(0, 0, 0, 0)
+        backup_row.setSpacing(10)
+        backup_row.addWidget(self.backup_dir_edit, 1)
+        backup_row.addWidget(self.choose_backup_dir_btn, 0)
+        backup_row.addWidget(self.backup_btn, 0)
+        b_lay.addWidget(_field("THƯ MỤC LƯU BẢN SAO LƯU", backup_row_box))
+
+        import_row = QHBoxLayout()
+        import_row.setSpacing(10)
+        self.import_legacy_btn = QPushButton("Nhập từ máy cũ (facegate.db)…")
+        self.import_legacy_btn.setObjectName("ghost")
+        self.import_legacy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.import_legacy_btn.setToolTip(
+            "Chọn tệp facegate.db của bản FaceGate cũ để nhập người dùng và nhật ký vào MongoDB Atlas."
+        )
+        self.import_backup_btn = QPushButton("Nhập bản sao lưu (.json)…")
+        self.import_backup_btn.setObjectName("ghost")
+        self.import_backup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.import_backup_btn.setToolTip(
+            "Chọn tệp sao lưu JSON đã xuất trước đây để nhập vào MongoDB Atlas."
+        )
+        import_row.addWidget(self.import_legacy_btn)
+        import_row.addWidget(self.import_backup_btn)
+        import_row.addStretch(1)
+        b_lay.addLayout(import_row)
+
+        self.data_feedback = make_label("", "hint", wrap=True)
+        b_lay.addWidget(self.data_feedback)
+        b_lay.addWidget(
+            make_label(
+                "Bản sao lưu chứa toàn bộ người dùng (kèm vector khuôn mặt) và nhật ký trong một tệp JSON. "
+                "Khi nhập, người trùng số điện thoại và sự kiện đã có sẽ được bỏ qua an toàn.",
+                "hintDim",
+                wrap=True,
+            )
+        )
+        col.addWidget(backup_card)
 
         col.addStretch(1)
         scroll.setWidget(content)
@@ -241,16 +310,28 @@ class SettingsPage(QWidget):
 
         # Sự kiện
         self.save_btn.clicked.connect(self._on_save)
-        self.choose_dir_btn.clicked.connect(self._on_choose_dir)
-        self.open_dir_btn.clicked.connect(lambda: self.open_data_dir_requested.emit())
+        self.choose_backup_dir_btn.clicked.connect(self._on_choose_backup_dir)
+        self.backup_btn.clicked.connect(lambda: self.backup_requested.emit())
+        self.import_legacy_btn.clicked.connect(self._on_import_legacy)
+        self.import_backup_btn.clicked.connect(self._on_import_backup)
+        self.test_connection_btn.clicked.connect(lambda: self.test_connection_requested.emit())
         self.refresh_api_btn.clicked.connect(lambda: self.refresh_api_log_requested.emit())
-        self.storage_edit.textChanged.connect(self._clear_feedback)
+        for widget in (
+            self.mongodb_uri_edit,
+            self.mongodb_db_edit,
+            self.backup_dir_edit,
+        ):
+            widget.textChanged.connect(self._clear_feedback)
         for widget in (self.camera_spin, self.window_spin, self.threshold_spin):
             widget.valueChanged.connect(self._clear_feedback)
 
-    def _on_choose_dir(self) -> None:
-        """Mở hộp thoại chọn thư mục lưu dữ liệu sinh trắc."""
-        current = self.storage_edit.text().strip()
+    # ------------------------------------------------------- đường dẫn sao lưu
+    def backup_dir_text(self) -> str:
+        return self.backup_dir_edit.text().strip()
+
+    def _on_choose_backup_dir(self) -> None:
+        """Mở hộp thoại chọn thư mục lưu bản sao lưu."""
+        current = self.backup_dir_edit.text().strip()
         start_dir = Path.home()
         if current:
             candidate = Path(current).expanduser()
@@ -260,11 +341,41 @@ class SettingsPage(QWidget):
                 start_dir = candidate.parent
         chosen = QFileDialog.getExistingDirectory(
             self,
-            "Chọn thư mục lưu dữ liệu sinh trắc",
+            "Chọn thư mục lưu bản sao lưu",
             str(start_dir),
         )
         if chosen:
-            self.storage_edit.setText(chosen)
+            self.backup_dir_edit.setText(chosen)
+
+    def _import_start_dir(self) -> str:
+        current = self.backup_dir_edit.text().strip()
+        if current:
+            candidate = Path(current).expanduser()
+            if candidate.is_dir():
+                return str(candidate)
+            if candidate.parent.is_dir():
+                return str(candidate.parent)
+        return str(Path.home())
+
+    def _on_import_legacy(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Chọn tệp facegate.db từ máy cũ",
+            self._import_start_dir(),
+            "CSDL FaceGate cũ (facegate.db *.db);;Tất cả tệp (*)",
+        )
+        if chosen:
+            self.legacy_import_requested.emit(chosen)
+
+    def _on_import_backup(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Chọn tệp sao lưu FaceGate",
+            self._import_start_dir(),
+            "Bản sao lưu FaceGate (*.json);;Tất cả tệp (*)",
+        )
+        if chosen:
+            self.backup_import_requested.emit(chosen)
 
     # ------------------------------------------------------- nhật ký gọi API
     def set_api_events(self, events: list[Event]) -> None:
@@ -322,12 +433,24 @@ class SettingsPage(QWidget):
             self.api_table.setRowHeight(row, _API_ROW_HEIGHT)
 
     # ------------------------------------------------------------------ config
-    def load_config(self, config: AppConfig, storage_dir: Path) -> None:
+    def load_config(self, config: AppConfig) -> None:
         cfg = config.normalized()
         self.camera_spin.setValue(cfg.camera_index)
         self.window_spin.setValue(cfg.recognition_window_sec)
         self.threshold_spin.setValue(cfg.match_threshold)
-        self.storage_edit.setText(str(storage_dir))
+        self.mongodb_uri_edit.setText(cfg.mongodb_uri)
+        self.mongodb_db_edit.setText(cfg.mongodb_database)
+        self.backup_dir_edit.setText(cfg.backup_dir)
+        if cfg.mongodb_uri:
+            self.set_connection_status(
+                f"Đã cấu hình MongoDB Atlas · cơ sở dữ liệu: {cfg.mongodb_database}",
+                None,
+            )
+        else:
+            self.set_connection_status(
+                "Chưa cấu hình MongoDB Atlas. Nhập chuỗi kết nối rồi bấm Lưu cài đặt.",
+                False,
+            )
         self.set_feedback("", True)
         self._clear_feedback()
 
@@ -339,12 +462,29 @@ class SettingsPage(QWidget):
         color = "#6EE7B7" if ok else "#FDA4AF"
         self.feedback.setStyleSheet(f"font-size: 12px; color: {color};")
 
+    def set_data_feedback(self, text: str, ok: bool = True) -> None:
+        self.data_feedback.setText(text)
+        color = "#6EE7B7" if ok else "#FDA4AF"
+        self.data_feedback.setStyleSheet(f"font-size: 12px; color: {color};")
+
+    def set_connection_status(self, text: str, ok: bool | None = True) -> None:
+        self.connection_status.setText(text)
+        if ok is True:
+            color = "#6EE7B7"
+        elif ok is False:
+            color = "#FDA4AF"
+        else:
+            color = MUTED
+        self.connection_status.setStyleSheet(f"font-size: 12px; color: {color};")
+
     def _on_save(self) -> None:
         cfg, error = validate_config_form(
             camera_index=int(self.camera_spin.value()),
             window_sec=float(self.window_spin.value()),
             threshold=float(self.threshold_spin.value()),
-            storage_dir=self.storage_edit.text().strip(),
+            mongodb_uri=self.mongodb_uri_edit.text().strip(),
+            mongodb_database=self.mongodb_db_edit.text().strip(),
+            backup_dir=self.backup_dir_edit.text().strip(),
         )
         if error or cfg is None:
             self.set_feedback(error or "Dữ liệu không hợp lệ.", False)

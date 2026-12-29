@@ -1,17 +1,18 @@
-"""Đường dẫn tài nguyên (model, icon) và thư mục dữ liệu người dùng.
+"""Đường dẫn tài nguyên (model, icon) và thư mục cấu hình người dùng.
 
 - Khi chạy từ source: tài nguyên nằm trong <project>/assets.
 - Khi chạy bản PyInstaller onefile: tài nguyên được giải nén vào sys._MEIPASS.
-- Dữ liệu người dùng (SQLite, config.json) luôn nằm ngoài thư mục cài đặt để
-  không bị mất khi cập nhật ứng dụng:
+- ``config.json`` (và log lỗi) luôn nằm ngoài thư mục cài đặt để không bị mất
+  khi cập nhật ứng dụng:
 
     Windows : %LOCALAPPDATA%\\FaceGate
     macOS   : ~/Library/Application Support/FaceGate
     Linux   : ~/.local/share/FaceGate
 
 Có thể ghi đè bằng biến môi trường FACEGATE_DATA_DIR (dùng khi test/dev).
-Thư mục lưu dữ liệu sinh trắc (file facegate.db) có thể đổi trong tab Cài đặt;
-khi đó config.json vẫn nằm ở thư mục mặc định để luôn tìm thấy cấu hình.
+Dữ liệu sinh trắc và nhật ký không còn lưu cục bộ trong thư mục này mà nằm
+trên MongoDB Atlas; thư mục dữ liệu chỉ chứa cấu hình, log và bản sao lưu nếu
+admin chọn để trống đường dẫn sao lưu.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ import sys
 from pathlib import Path
 
 APP_NAME = "FaceGate"
-DB_FILENAME = "facegate.db"
 CONFIG_FILENAME = "config.json"
 
 
@@ -40,7 +40,7 @@ def resource_dir() -> Path:
 
 
 def data_dir() -> Path:
-    """Thư mục ghi được cho dữ liệu người dùng; tự tạo nếu chưa có."""
+    """Thư mục ghi được cho cấu hình người dùng; tự tạo nếu chưa có."""
     override = os.environ.get("FACEGATE_DATA_DIR", "").strip()
     if override:
         path = Path(override).expanduser()
@@ -56,25 +56,5 @@ def data_dir() -> Path:
     return path
 
 
-def db_path(base: Path | None = None) -> Path:
-    """Đường dẫn CSDL sinh trắc. ``base`` là thư mục lưu dữ liệu (mặc định: data_dir())."""
-    folder = base if base is not None else data_dir()
-    return folder / DB_FILENAME
-
-
 def config_path() -> Path:
     return data_dir() / CONFIG_FILENAME
-
-
-def resolve_storage_dir(configured: str, fallback: Path) -> Path:
-    """Thư mục lưu dữ liệu sinh trắc theo cấu hình (rỗng = thư mục mặc định).
-
-    Đường dẫn tương đối được tính từ ``fallback``. Không tạo thư mục ở đây.
-    """
-    text = (configured or "").strip()
-    if not text:
-        return Path(fallback).expanduser().absolute()
-    path = Path(text).expanduser()
-    if not path.is_absolute():
-        path = Path(fallback).expanduser() / path
-    return path.absolute()

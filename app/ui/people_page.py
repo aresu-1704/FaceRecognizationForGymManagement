@@ -26,7 +26,7 @@ _ROW_HEIGHT = 50
 
 
 class PeoplePage(QWidget):
-    delete_requested = Signal(int)
+    delete_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)

@@ -2,10 +2,14 @@
 
 Auth API cùng máy (GymManagement Auth API) được tự động dò cổng
 ``127.0.0.1:5088`` → ``5089..5098`` trong ``app/api_client.py``; không có cấu
-hình URL/header/timeout thủ công. Các giá trị dưới đây là mặc định khi chưa có
-``config.json`` hoặc khi file thiếu trường; tab **Cài đặt** (chỉ admin) có thể
-đổi camera, thời gian chờ khuôn mặt lạ, ngưỡng khớp và thư mục lưu dữ liệu
-sinh trắc (``storage_dir``).
+hình URL/header/timeout thủ công. Dữ liệu sinh trắc và nhật ký được lưu trên
+MongoDB Atlas; các giá trị dưới đây là mặc định khi chưa có ``config.json``
+hoặc khi file thiếu trường. Tab **Cài đặt** (chỉ admin) có thể đổi camera,
+thời gian chờ khuôn mặt lạ, ngưỡng khớp, kết nối MongoDB Atlas và thư mục lưu
+bản sao lưu.
+
+Không còn tùy chọn thư mục lưu dữ liệu cục bộ (``storage_dir``); khóa cũ trong
+``config.json`` được bỏ qua và tự loại bỏ khi ghi lại.
 """
 
 from __future__ import annotations
@@ -22,7 +26,13 @@ from typing import Any
 CAMERA_INDEX = 0                  # 0 = webcam mặc định, 1, 2... nếu có nhiều camera
 RECOGNITION_WINDOW_SEC = 10.0     # Thời gian chờ tối đa khi thấy khuôn mặt nhưng chưa khớp
 MATCH_THRESHOLD = 0.363           # Ngưỡng cosine SFace (khuyến nghị của model: 0.363)
-STORAGE_DIR = ""                  # "" = thư mục dữ liệu mặc định; đặt trong tab Cài đặt
+
+# ---------------------------------------------------------------------------
+#  Lưu trữ MongoDB Atlas + sao lưu (có thể chỉnh trong tab Cài đặt)
+# ---------------------------------------------------------------------------
+MONGODB_URI = ""                  # Chuỗi kết nối Atlas, ví dụ mongodb+srv://...
+MONGODB_DATABASE = "facegate"     # Tên cơ sở dữ liệu trên Atlas
+BACKUP_DIR = ""                   # "" = thư mục dữ liệu mặc định của FaceGate
 
 # ---------------------------------------------------------------------------
 #  Tham số kỹ thuật (thường không cần đổi)
@@ -55,20 +65,36 @@ OPENCV_THREADS = 2                # Tránh OpenCV chiếm hết nhân CPU trên 
 YUNET_MODEL = "face_detection_yunet_2023mar.onnx"
 SFACE_MODEL = "face_recognition_sface_2021dec.onnx"
 
+_INVALID_DATABASE_CHARS = set('/\\. "$*<>:|?')
+
+
+def mongodb_database_error(name: str) -> str | None:
+    """Trả về thông báo lỗi nếu tên cơ sở dữ liệu MongoDB không hợp lệ."""
+    text = str(name or "").strip()
+    if not text:
+        return "Tên cơ sở dữ liệu MongoDB không được để trống."
+    if len(text.encode("utf-8")) > 63:
+        return "Tên cơ sở dữ liệu MongoDB tối đa 63 byte."
+    if "\x00" in text or any(ch in _INVALID_DATABASE_CHARS for ch in text):
+        return "Tên cơ sở dữ liệu MongoDB chứa ký tự không hợp lệ."
+    return None
+
 
 @dataclass
 class AppConfig:
     camera_index: int = CAMERA_INDEX
     recognition_window_sec: float = RECOGNITION_WINDOW_SEC
     match_threshold: float = MATCH_THRESHOLD
-    storage_dir: str = STORAGE_DIR
+    mongodb_uri: str = MONGODB_URI
+    mongodb_database: str = MONGODB_DATABASE
+    backup_dir: str = BACKUP_DIR
 
     def normalized(self) -> "AppConfig":
         """Trả về bản sao đã chuẩn hoá kiểu dữ liệu và giới hạn hợp lệ.
 
         Các trường cũ (``api_url``, ``api_headers``, ``api_timeout_sec``,
-        ``secondary_screen``) trong ``config.json`` được bỏ qua; lần ghi kế tiếp
-        sẽ tự loại bỏ chúng.
+        ``secondary_screen``, ``storage_dir``) trong ``config.json`` được bỏ
+        qua; lần ghi kế tiếp sẽ tự loại bỏ chúng.
         """
         try:
             window = float(self.recognition_window_sec)
@@ -82,11 +108,16 @@ class AppConfig:
             camera_index = int(self.camera_index)
         except (TypeError, ValueError):
             camera_index = CAMERA_INDEX
+        database = str(self.mongodb_database or "").strip()
+        if mongodb_database_error(database) is not None:
+            database = MONGODB_DATABASE
         return AppConfig(
             camera_index=min(10, max(0, camera_index)),
             recognition_window_sec=min(60.0, max(3.0, window)),
             match_threshold=min(0.95, max(0.10, threshold)),
-            storage_dir=str(self.storage_dir or "").strip(),
+            mongodb_uri=str(self.mongodb_uri or "").strip(),
+            mongodb_database=database,
+            backup_dir=str(self.backup_dir or "").strip(),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -131,16 +162,27 @@ def validate_config_form(
     camera_index: int,
     window_sec: float,
     threshold: float,
-    storage_dir: str = "",
+    mongodb_uri: str = "",
+    mongodb_database: str = MONGODB_DATABASE,
+    backup_dir: str = "",
 ) -> tuple[AppConfig | None, str | None]:
     """Kiểm tra dữ liệu từ form Cài đặt. Trả về (config, lỗi)."""
     try:
-        cfg = AppConfig(
-            camera_index=int(camera_index),
-            recognition_window_sec=float(window_sec),
-            match_threshold=float(threshold),
-            storage_dir=storage_dir or "",
-        ).normalized()
+        camera = int(camera_index)
+        window = float(window_sec)
+        match = float(threshold)
     except (TypeError, ValueError):
         return None, "Giá trị cài đặt không hợp lệ."
+    database = str(mongodb_database or "").strip()
+    db_error = mongodb_database_error(database)
+    if db_error is not None:
+        return None, db_error
+    cfg = AppConfig(
+        camera_index=camera,
+        recognition_window_sec=window,
+        match_threshold=match,
+        mongodb_uri=str(mongodb_uri or "").strip(),
+        mongodb_database=database,
+        backup_dir=str(backup_dir or "").strip(),
+    ).normalized()
     return cfg, None

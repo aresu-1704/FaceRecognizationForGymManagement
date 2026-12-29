@@ -28,7 +28,10 @@ if not exist ".venv-build\Scripts\python.exe" (
 call ".venv-build\Scripts\activate.bat"
 
 python -m pip install --upgrade pip
-python -m pip install -r requirements-build.txt
+python -m pip install -r requirements-build.txt -r requirements-test.txt
+if errorlevel 1 goto :error
+
+python -m unittest discover -s tests -v
 if errorlevel 1 goto :error
 
 python -m PyInstaller --noconfirm --clean FaceGate.spec

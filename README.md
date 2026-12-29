@@ -1,32 +1,35 @@
-# FaceGate – Ứng dụng nhận diện khuôn mặt cục bộ
+# FaceGate – Ứng dụng nhận diện khuôn mặt (MongoDB Atlas)
 
-Ứng dụng desktop (Windows) nhận diện khuôn mặt **hoàn toàn cục bộ** bằng camera, dùng
-**YuNet** (phát hiện khuôn mặt) + **SFace** (so khớp khuôn mặt) của OpenCV, giao diện
-tiếng Việt viết bằng PySide6, dữ liệu lưu trong SQLite.
+Ứng dụng desktop (Windows) nhận diện khuôn mặt bằng camera, dùng **YuNet** (phát hiện khuôn mặt) +
+**SFace** (so khớp khuôn mặt) của OpenCV, giao diện tiếng Việt viết bằng PySide6. Toàn bộ hồ sơ
+khuôn mặt và nhật ký được lưu trên **MongoDB Atlas** (không còn SQLite/`facegate.db` cục bộ); có
+sao lưu/khôi phục bằng tệp JSON và nhập dữ liệu từ `facegate.db` của bản FaceGate cũ.
 
-- **Camera luôn bật, tự nhận diện khi có người (bản `v1.0.4-beta`)**: ngay khi mở ứng dụng, camera
+- **Camera luôn bật, tự nhận diện khi có người (bản `v1.5.0`)**: ngay khi mở ứng dụng, camera
   hoạt động liên tục trên màn hình chính ở chế độ giám sát nhẹ: chỉ đọc ảnh nhỏ khoảng 2–4 frame/giây
   để phát hiện chuyển động, **không chạy phát hiện khuôn mặt** khi chưa có người. Khi có người đi vào
   khung hình, ứng dụng tự bắt đầu một phiên nhận diện: đối chiếu khuôn mặt (ưu tiên khuôn mặt lớn nhất
-  / gần camera nhất nếu có nhiều người) với CSDL cục bộ; nếu khớp thì gọi **Auth API cùng máy**
+  / gần camera nhất nếu có nhiều người) với CSDL trên MongoDB Atlas; nếu khớp thì gọi **Auth API cùng máy**
   (`POST http://127.0.0.1:5088/api/verify`, tự dò cổng `5088–5098`) và hiển thị kết quả xác thực.
   Không khớp / lỗi camera / CSDL trống → báo *Xác thực thất bại* hoặc *Người dùng không tồn tại* và
   **không** gọi Auth API. Sau khi có kết quả (hoặc hết thời gian chờ), ứng dụng tự trở về giám sát
   nhẹ; camera vẫn mở. Vẫn có thể nhấn `F9` để quét thủ công ngay lập tức.
 - **Thêm người mới**: camera đã mở sẵn ở chế độ xem trước. Nhập họ tên + số điện thoại rồi bấm
-  **Bắt đầu quét khuôn mặt** → quét khuôn mặt **một lần** → lưu vào CSDL cục bộ → trở về xem
+  **Bắt đầu quét khuôn mặt** → quét khuôn mặt **một lần** → lưu lên MongoDB Atlas → trở về xem
   trước, camera **không tắt**.
 - **Phân quyền quản trị**: chỉ khi đăng nhập admin (tài khoản cố định `admin` / mật khẩu `010605`)
-  mới xem được **Danh sách** và **Cài đặt** (nhật ký gọi Auth API, camera, thư mục lưu dữ liệu
-  sinh trắc). Khi chưa đăng nhập, hai mục này được **ẩn hẳn** khỏi sidebar. Phiên đăng nhập chỉ
-  lưu trong bộ nhớ, mở lại ứng dụng phải đăng nhập lại.
-- **Thư mục lưu dữ liệu sinh trắc**: admin có thể chọn thư mục chứa `facegate.db` trong **Cài đặt**
-  (kể cả ổ đĩa rời/USB); khi đổi sang thư mục mới chưa có dữ liệu, dữ liệu hiện tại được sao chép
-  sang và bản cũ vẫn giữ nguyên.
+  mới xem được **Danh sách** và **Cài đặt** (nhật ký gọi Auth API, camera, kết nối MongoDB Atlas,
+  sao lưu/nhập dữ liệu). Khi chưa đăng nhập, hai mục này được **ẩn hẳn** khỏi sidebar. Phiên đăng nhập
+  chỉ lưu trong bộ nhớ, mở lại ứng dụng phải đăng nhập lại.
+- **MongoDB Atlas & sao lưu**: admin cấu hình chuỗi kết nối Atlas + tên cơ sở dữ liệu trong **Cài đặt**;
+  chọn thư mục lưu bản sao lưu và bấm **Sao lưu ngay** để xuất tệp JSON; nhập lại bản sao lưu khi cần;
+  nhập trực tiếp `facegate.db` từ máy đang chạy bản FaceGate cũ. **Không còn tùy chọn `storage_dir`**
+  hay thư mục lưu dữ liệu sinh trắc cục bộ.
 - **Icon ứng dụng chuẩn Windows**: `FaceGate.exe` nhúng sẵn icon nhiều kích thước (16–256 px);
   script `install_windows.bat` tạo shortcut Desktop/Start Menu trỏ icon trực tiếp vào `FaceGate.exe`
   để không bị mất icon.
-- Không lưu ảnh gốc: chỉ lưu vector đặc trưng SFace 128 chiều (float32, đã chuẩn hoá L2) trong SQLite.
+- Không lưu ảnh gốc: chỉ lưu vector đặc trưng SFace 128 chiều (float32, đã chuẩn hoá L2) trên
+  MongoDB Atlas. Ảnh camera không được gửi lên Atlas.
 
 > **Quan trọng:** Bản `.exe` Windows **phải được build trên Windows** (hoặc trên GitHub Actions
 > `windows-latest`). Từ macOS/Linux không thể tạo `.exe` Windows. Xem mục
@@ -39,10 +42,10 @@ tiếng Việt viết bằng PySide6, dữ liệu lưu trong SQLite.
 | Trang | Chức năng |
 |---|---|
 | **Nhận diện** | **Camera ở phía trên** (chiếm toàn bộ chiều ngang); phía dưới là thẻ **KẾT QUẢ** (pill kết quả, avatar, họ tên/SĐT/độ khớp hoặc mô tả lỗi). Camera **luôn mở liên tục** ở chế độ giám sát chuyển động nhẹ (không detect khi rảnh); khi có người đi vào khung hình, ứng dụng **tự động** chạy một phiên nhận diện (hoặc nhấn **`F9`** để quét ngay). Nếu có nhiều khuôn mặt, ứng dụng xét khuôn mặt **lớn nhất (gần camera nhất)**. Khi khuôn mặt khớp 2 frame liên tiếp, ứng dụng gọi Auth API cùng máy `POST /api/verify` với `{name, phone_number}`. Auth API trả `true` → **Xác thực thành công** (pill *Xác thực thành công*, hiện họ tên, SĐT, độ khớp); trả `false` → **Xác thực thất bại** (pill *Không hợp lệ*); lỗi kết nối / HTTP / phản hồi sai → **Không xác thực được** kèm chi tiết (pill *Lỗi*). Không khớp dữ liệu sinh trắc hoặc CSDL trống → **Người dùng không tồn tại** (pill *Không tồn tại*); lỗi camera → **Xác thực thất bại** – *Vui lòng thử lại.* (pill *Thất bại*); tất cả đều **không** gọi Auth API. |
-| **Thêm người** | Camera xem trước đã mở sẵn. Nhập họ tên + SĐT → bấm **Bắt đầu quét khuôn mặt** → quét khuôn mặt lớn nhất (rộng ≥ 120 px, ổn định 6 frame) → lưu hồ sơ → trở về xem trước, camera vẫn bật. Có kiểm tra dữ liệu nhập, chặn trùng số điện thoại, cho hủy giữa chừng (`Hủy quét` / `Esc`) mà không tắt camera. |
-| **Danh sách** *(chỉ admin)* | **Ẩn khỏi sidebar khi chưa đăng nhập** (nếu gọi thẳng vẫn yêu cầu đăng nhập quản trị). Xem/tìm kiếm người dùng (không phân biệt hoa thường & dấu tiếng Việt), xóa người dùng (có xác nhận). |
+| **Thêm người** | Camera xem trước đã mở sẵn. Nhập họ tên + SĐT → bấm **Bắt đầu quét khuôn mặt** → quét khuôn mặt lớn nhất (rộng ≥ 120 px, ổn định 6 frame) → lưu hồ sơ lên MongoDB Atlas → trở về xem trước, camera vẫn bật. Có kiểm tra dữ liệu nhập, chặn trùng số điện thoại, cho hủy giữa chừng (`Hủy quét` / `Esc`) mà không tắt camera. |
+| **Danh sách** *(chỉ admin)* | **Ẩn khỏi sidebar khi chưa đăng nhập** (nếu gọi thẳng vẫn yêu cầu đăng nhập quản trị). Xem/tìm kiếm người dùng (không phân biệt hoa thường & dấu tiếng Việt), xóa người dùng (có xác nhận) trên MongoDB Atlas. |
 | **Nhật ký** | Lịch sử đăng ký & nhận diện (tối đa 200 sự kiện gần nhất): thời gian, hoạt động, kết quả, họ tên, SĐT, độ khớp, trạng thái gọi Auth API (*Hợp lệ* / *Không hợp lệ* / *Lỗi API* / *Đang gọi…*; `—` nếu không gọi API). Có thể xóa nhật ký. |
-| **Cài đặt** *(chỉ admin)* | **Ẩn khỏi sidebar khi chưa đăng nhập** (nếu gọi thẳng vẫn yêu cầu đăng nhập quản trị). Xem **Nhật ký gọi Auth API** (thời gian, họ tên, SĐT, kết quả, chi tiết; nút Làm mới) và thông tin kết nối tự động; cấu hình chỉ số camera, thời gian chờ khuôn mặt lạ, ngưỡng khớp; chọn **thư mục lưu dữ liệu sinh trắc** (ô đường dẫn + **Chọn thư mục…** + **Mở thư mục dữ liệu**). Lưu vào `config.json`. Không có cấu hình URL/header/timeout API thủ công. |
+| **Cài đặt** *(chỉ admin)* | **Ẩn khỏi sidebar khi chưa đăng nhập** (nếu gọi thẳng vẫn yêu cầu đăng nhập quản trị). Xem **Nhật ký gọi Auth API** (thời gian, họ tên, SĐT, kết quả, chi tiết; nút Làm mới) và thông tin kết nối tự động; cấu hình chỉ số camera, thời gian chờ khuôn mặt lạ, ngưỡng khớp; cấu hình **MongoDB Atlas** (chuỗi kết nối, tên cơ sở dữ liệu, **Kiểm tra kết nối**); **Sao lưu & nhập dữ liệu** (chọn thư mục lưu bản sao lưu, **Sao lưu ngay**, **Nhập từ máy cũ (facegate.db)…**, **Nhập bản sao lưu (.json)…**). Lưu vào `config.json`. Không có cấu hình URL/header/timeout API thủ công và không còn tùy chọn thư mục lưu dữ liệu sinh trắc cục bộ. |
 | **Quản trị** | Thẻ **QUẢN TRỊ** ở sidebar: **Đăng nhập quản trị** / **Đăng xuất**. Tài khoản cố định `admin` / `010605`. |
 
 Giao diện được tinh gọn: bỏ các đoạn giới thiệu, khẩu hiệu, mô tả dài và thẻ hướng dẫn không cần thiết;
@@ -56,7 +59,8 @@ chính** duy nhất (không còn cửa sổ màn hình phụ).
 ```
 FaceRecognization/
 ├── run.py                         # Điểm chạy: python run.py
-├── requirements.txt               # Thư viện chạy
+├── requirements.txt               # Thư viện chạy (gồm pymongo cho MongoDB Atlas)
+├── requirements-test.txt          # Thư viện test (mongomock)
 ├── requirements-build.txt         # Thư viện chạy + PyInstaller (chỉ khi build)
 ├── FaceGate.spec                  # Cấu hình PyInstaller (onefile, nhúng models + icons)
 ├── build_windows.bat              # Script build .exe trên Windows (nhấp đúp hoặc chạy cmd)
@@ -65,9 +69,10 @@ FaceRecognization/
 ├── app/
 │   ├── main.py                    # Khởi tạo QApplication + theme + excepthook
 │   ├── auth.py                    # Tài khoản quản trị cố định (admin / 010605) + kiểm tra
-│   ├── paths.py                   # Đường dẫn tài nguyên (assets), thư mục dữ liệu & thư mục lưu CSDL
-│   ├── config.py                  # AppConfig (camera, thời gian chờ khuôn mặt lạ, ngưỡng khớp, storage_dir), đọc/ghi config.json
-│   ├── database.py                # SQLite: bảng people, events (kèm trạng thái gọi Auth API) + copy_database
+│   ├── paths.py                   # Đường dẫn tài nguyên (assets), thư mục config.json/log
+│   ├── config.py                  # AppConfig (camera, MongoDB Atlas, backup_dir), đọc/ghi config.json
+│   ├── database.py                # MongoDB Atlas (pymongo): people, events (ObjectId tự sinh, kèm trạng thái Auth API)
+│   ├── backup.py                  # Sao lưu/nhập JSON + nhập SQLite facegate.db từ máy cũ
 │   ├── face_engine.py             # Bọc OpenCV FaceDetectorYN (YuNet) + FaceRecognizerSF (SFace)
 │   ├── camera_worker.py           # QThread camera liên tục: giám sát chuyển động / tự nhận diện / F9 / quét đăng ký
 │   ├── api_client.py              # Auth API cùng máy: tự dò cổng 5088–5098, POST /api/verify (QThread)
@@ -76,7 +81,7 @@ FaceRecognization/
 │   └── ui/
 │       ├── theme.py               # QSS giao diện tối
 │       ├── widgets.py             # Card, Pill, CameraView, NavButton, EmptyState…
-│       ├── main_window.py         # Sidebar + điều phối camera liên tục, CSDL, API và các trang
+│       ├── main_window.py         # Sidebar + điều phối camera liên tục, CSDL Atlas, API và các trang
 │       ├── login_dialog.py        # Hộp thoại đăng nhập quản trị
 │       └── recognize_page.py / register_page.py / people_page.py / log_page.py / settings_page.py
 ├── assets/
@@ -87,7 +92,7 @@ FaceRecognization/
 ├── tools/
 │   ├── make_assets.py             # Sinh lại icon (không cần khi chạy)
 │   └── create_windows_shortcut.ps1  # Tạo shortcut .lnk trỏ icon trực tiếp vào FaceGate.exe
-└── tests/                         # unittest (chạy offscreen, không cần camera/API thật)
+└── tests/                         # unittest (chạy offscreen, không cần camera/API/MongoDB thật)
 ```
 
 ---
@@ -95,7 +100,7 @@ FaceRecognization/
 ## 3. Chạy từ source (máy có Python)
 
 Yêu cầu: **Python 3.9 – 3.12** (khuyến nghị 3.11 hoặc 3.12; các phiên bản trong
-`requirements.txt` đã được ghim và kiểm thử).
+`requirements.txt` đã được ghim và kiểm thử). Máy cần có kết nối Internet tới MongoDB Atlas.
 
 ```bash
 # Windows (cmd / PowerShell)
@@ -115,18 +120,25 @@ python run.py
 
 Có thể chạy `python -m app` thay cho `python run.py`.
 
+Lần đầu mở ứng dụng, vào **Cài đặt** (đăng nhập admin) để nhập chuỗi kết nối MongoDB Atlas trước khi
+thêm/nhận diện người dùng. Xem [mục 8](#8-dữ-liệu-lưu-ở-đâu-mongodb-atlas--sao-lưu).
+
 Lần đầu mở ứng dụng (hoặc lần đầu bấm **Thêm người**), Windows có thể hỏi quyền truy cập camera →
 chọn **Yes**. Nên chỉ chạy một phần mềm dùng camera tại một thời điểm.
 
 ### Chạy test
 
 ```bash
+# Cài thêm thư viện test (mongomock) nếu chưa có
+python -m pip install -r requirements.txt -r requirements-test.txt
+
 python -m unittest discover -s tests -v
 ```
 
-- Các test đơn vị (validation, database, config, API client với HTTP server cục bộ, giao diện
-  offscreen) chạy được ngay, không cần thiết bị. Test giao diện dùng camera giả nên không mở
-  webcam thật.
+- Các test đơn vị (validation, database, backup/nhập dữ liệu cũ, config, API client với HTTP server
+  cục bộ, giao diện offscreen) chạy được ngay, không cần thiết bị, không cần MongoDB Atlas thật:
+  test CSDL dùng `mongomock`, test nhập dữ liệu cũ tự tạo tệp SQLite tạm. Test giao diện dùng
+  camera giả nên không mở webcam thật.
 - Nhóm test dùng model thật + ảnh mẫu (`test_face_engine`, `test_camera_worker`) sẽ **tự bỏ qua**
   nếu không tìm thấy `lena.jpg` và `messi.jpg`. Để chạy đầy đủ, đặt 2 ảnh vào `tests/fixtures/`
   hoặc đặt biến môi trường `FACEGATE_TEST_FIXTURES=/duong/dan/thu-muc` (thư mục chứa
@@ -139,7 +151,8 @@ python -m unittest discover -s tests -v
 
 Bản phát hành là **một file `FaceGate.exe` duy nhất** (PyInstaller onefile, không mở cửa sổ
 console), đã nhúng sẵn model AI + icon ứng dụng. Người dùng cuối chỉ cần copy `FaceGate.exe` sang máy
-Windows và chạy, **không cần cài Python hay bất cứ thứ gì khác**.
+Windows và chạy, **không cần cài Python hay bất cứ thứ gì khác**. Khi chạy lần đầu, admin cần nhập
+chuỗi kết nối MongoDB Atlas trong **Cài đặt**.
 
 > **Cài đặt & shortcut có icon (khuyến nghị trên Windows):** sau khi build, nhấp đúp
 > `install_windows.bat` (hoặc chạy trong cmd). Script chép `dist\FaceGate.exe` vào
@@ -154,6 +167,8 @@ Windows và chạy, **không cần cài Python hay bất cứ thứ gì khác**.
   `python tools/make_assets.py` (cần PySide6, không cần Pillow). `FaceGate.spec` nhúng file này
   làm icon cho `FaceGate.exe` khi build trên Windows.
 - Ứng dụng cũng tự đặt icon cửa sổ/taskbar (`app.setWindowIcon`) và AppUserModelID `FaceGate.App.1`.
+- Thư viện `pymongo` (và `dnspython` cho chuỗi `mongodb+srv://`) được đóng gói tự động vào
+  `FaceGate.exe` khi build.
 
 ### Cách A – Build trực tiếp trên Windows
 
@@ -167,7 +182,7 @@ Build thủ công tương đương:
 ```bat
 py -3.11 -m venv .venv-build
 .venv-build\Scripts\activate
-python -m pip install -r requirements-build.txt
+python -m pip install -r requirements-build.txt -r requirements-test.txt
 python -m PyInstaller --noconfirm --clean FaceGate.spec
 ```
 
@@ -176,14 +191,14 @@ python -m PyInstaller --noconfirm --clean FaceGate.spec
 Đẩy dự án lên GitHub (nhánh bất kỳ). Workflow `.github/workflows/build-windows.yml`:
 
 - Chạy tự động khi bấm **Run workflow** (Actions → *Build Windows EXE* → *Run workflow*) hoặc khi đẩy tag `v*`.
-- Cài Python 3.11 trên `windows-latest`, cài `requirements-build.txt`, chạy test, build `FaceGate.spec`.
+- Cài Python 3.11 trên `windows-latest`, cài `requirements-build.txt` + `requirements-test.txt`, chạy test, build `FaceGate.spec`.
 - `FaceGate.exe` được đính kèm làm **artifact** `FaceGate-Windows` (và tự gắn vào Release nếu push tag `v*`).
 
 ### Lưu ý khi build
 
 - Không build chéo được `.exe` Windows từ macOS/Linux.
 - Khi chạy bản onefile, PyInstaller giải nén model vào thư mục tạm (`sys._MEIPASS`) – thư mục
-  này bị xoá khi thoát; dữ liệu người dùng luôn nằm ở thư mục dữ liệu riêng bên dưới.
+  này bị xoá khi thoát; `config.json` và log người dùng luôn nằm ở thư mục dữ liệu riêng bên dưới.
 - Nếu Windows SmartScreen cảnh báo: chọn *More info → Run anyway* (file chưa ký code-signing).
 - Do là bản onefile, lần đầu mở ứng dụng có thể mất vài giây để giải nén thư viện/model vào thư mục tạm; các lần mở sau nhanh hơn. Không có tiến trình nền nào khác được cài đặt.
 
@@ -196,7 +211,7 @@ python -m PyInstaller --noconfirm --clean FaceGate.spec
   - Bấm **Đăng nhập quản trị** trong thẻ **QUẢN TRỊ** ở sidebar → nhập đúng `admin` / `010605` → hai mục **Danh sách** và **Cài đặt** xuất hiện trên sidebar. Thẻ đổi thành **Đã đăng nhập (admin)** và nút thành **Đăng xuất**.
   - Hoặc gọi thẳng `MainWindow._goto("people"|"settings")` khi chưa đăng nhập (nếu có tích hợp mã ngoài) → hộp thoại **Đăng nhập quản trị** vẫn hiện ra; bấm **Hủy** hoặc nhập sai thì ở lại trang hiện tại.
 - **Nhận diện**, **Thêm người**, **Nhật ký** vẫn dùng bình thường, không cần đăng nhập admin.
-- **Đăng xuất**: bấm **Đăng xuất**; hai mục quản trị bị ẩn lại; nếu đang ở Danh sách/Cài đặt sẽ quay về **Nhận diện**, form Cài đặt (camera, thư mục lưu dữ liệu chưa lưu) được nạp lại từ cấu hình hiện hành để không còn dữ liệu nhập dở trên giao diện. Phiên đăng nhập **không được lưu** giữa các lần chạy.
+- **Đăng xuất**: bấm **Đăng xuất**; hai mục quản trị bị ẩn lại; nếu đang ở Danh sách/Cài đặt sẽ quay về **Nhận diện**, form Cài đặt (camera, kết nối MongoDB, thư mục sao lưu chưa lưu) được nạp lại từ cấu hình hiện hành để không còn dữ liệu nhập dở trên giao diện. Phiên đăng nhập **không được lưu** giữa các lần chạy.
 - Lưu ý bảo mật: đây là tài khoản cố định nhúng trong mã nguồn, phù hợp để ngăn người dùng thao tác nhầm trên máy chấm công; không phải xác thực mạnh cho môi trường công khai. Muốn đổi tài khoản/mật khẩu, sửa `ADMIN_USERNAME`/`ADMIN_PASSWORD` trong `app/auth.py` rồi build lại.
 
 ---
@@ -233,7 +248,7 @@ Không có cấu hình URL/header/timeout trong ứng dụng hay in `config.json
 | HTTP 200, body `true` | Tìm thấy học viên theo `phone_number` và gói còn hiệu lực | **Xác thực thành công** – họ tên · SĐT · độ khớp (pill *Xác thực thành công*) | `success` |
 | HTTP 200, body `false` | Auth API từ chối xác thực | **Xác thực thất bại** (pill *Không hợp lệ*) | `rejected` (kết quả sự kiện: Thất bại) |
 | Lỗi kết nối / quá thời gian chờ / HTTP 400, 405, 500… / HTTP 200 nhưng body không phải `true`/`false` | Không xác thực được | **Không xác thực được** – kèm chi tiết lỗi (cổng, HTTP status, thông báo `error`/`detail`) (pill *Lỗi*) | `failed` (kết quả sự kiện: Thất bại) |
-| Không gọi Auth API (không khớp dữ liệu sinh trắc / CSDL trống) | Không có trong dữ liệu sinh trắc cục bộ | **Người dùng không tồn tại** (pill *Không tồn tại*) | `—` (NULL) |
+| Không gọi Auth API (không khớp dữ liệu sinh trắc / CSDL trống) | Không có trong dữ liệu sinh trắc trên MongoDB Atlas | **Người dùng không tồn tại** (pill *Không tồn tại*) | `—` (NULL) |
 | Không gọi Auth API (lỗi camera) | Lỗi cục bộ | **Xác thực thất bại** – *Vui lòng thử lại.* (pill *Thất bại*) | `—` (NULL) |
 
 - Body HTTP 200 phải là JSON boolean (`true`/`false`) — `{"ok": true}`, `"true"`, `1`… đều bị coi là
@@ -246,7 +261,7 @@ Không có cấu hình URL/header/timeout trong ứng dụng hay in `config.json
 
 ### Khi nào gọi / không gọi Auth API
 
-- **Có gọi** khi nhận diện được khuôn mặt khớp CSDL (`matched`): ghi sự kiện ở trạng thái *Đang gọi…*
+- **Có gọi** khi nhận diện được khuôn mặt khớp CSDL trên MongoDB Atlas (`matched`): ghi sự kiện ở trạng thái *Đang gọi…*
   rồi gọi API ở thread nền (không treo giao diện); chỉ khi Auth API trả lời mới cập nhật giao diện
   chính và Nhật ký. Trong lúc chờ API, camera vẫn tiếp tục chạy; phản hồi của lần xác thực cũ về muộn
   không ghi đè kết quả của lần xác thực mới hơn.
@@ -310,7 +325,7 @@ kích hoạt phiên nhận diện giống như phím `F9`.
 
 - **Phát hiện**: YuNet (`face_detection_yunet_2023mar.onnx`), ngưỡng tin cậy 0.85.
 - **Đặc trưng**: SFace (`face_recognition_sface_2021dec.onnx`) → vector 128 chiều, chuẩn hoá L2.
-- **So khớp**: cosine similarity giữa khuôn mặt hiện tại và từng người trong CSDL. Ngưỡng mặc định **0.363** (khuyến nghị của model; càng tăng càng chặt). Nếu độ khớp cao nhất ≥ ngưỡng thì coi là khớp.
+- **So khớp**: cosine similarity giữa khuôn mặt hiện tại và từng người trong CSDL trên MongoDB Atlas. Ngưỡng mặc định **0.363** (khuyến nghị của model; càng tăng càng chặt). Nếu độ khớp cao nhất ≥ ngưỡng thì coi là khớp.
 - **Đăng ký**:
   - Nếu khung hình có **nhiều khuôn mặt cùng lúc**, ứng dụng chỉ quét **khuôn mặt lớn nhất (gần camera
     nhất)** và bỏ qua các khuôn mặt nhỏ phía sau; không có mặt → nhắc đưa mặt vào giữa.
@@ -332,12 +347,48 @@ kích hoạt phiên nhận diện giống như phím `F9`.
   - CSDL trống: khi có chuyển động / nhấn `F9` và có khuôn mặt, ứng dụng báo **Người dùng không tồn
     tại** và không gọi Auth API.
 - **Cài đặt được trong tab Cài đặt** *(chỉ admin)*: chỉ số camera (0–10), thời gian chờ khuôn mặt lạ
-  (3–60 s), ngưỡng khớp (0.10–0.95), thư mục lưu dữ liệu sinh trắc. Giá trị mặc định nằm trong
-  `app/config.py`. Auth API cùng máy được tự dò cổng, không có tham số cấu hình URL/header/timeout.
+  (3–60 s), ngưỡng khớp (0.10–0.95), kết nối MongoDB Atlas, thư mục lưu bản sao lưu. Giá trị mặc định
+  nằm trong `app/config.py`. Auth API cùng máy được tự dò cổng, không có tham số cấu hình
+  URL/header/timeout. Không còn cấu hình thư mục lưu dữ liệu sinh trắc cục bộ (`storage_dir` đã bị loại bỏ).
 
 ---
 
-## 8. Dữ liệu lưu ở đâu?
+## 8. Dữ liệu lưu ở đâu? (MongoDB Atlas & sao lưu)
+
+### 8.1. MongoDB Atlas
+
+FaceGate **không còn tạo/đọc file `facegate.db` SQLite** và không có tùy chọn thư mục lưu dữ liệu
+sinh trắc. Toàn bộ hồ sơ khuôn mặt (vector SFace 128 chiều, float32) và nhật ký đăng ký/nhận diện
+được lưu trong một cơ sở dữ liệu MongoDB Atlas:
+
+| Collection | Nội dung |
+|---|---|
+| `people` | `_id` (ObjectId do MongoDB tự sinh), `full_name`, `phone` (unique index), `created_at`, `embedding` (BSON binary float32 128 chiều), `embedding_dim`. Không lưu ảnh gốc. |
+| `events` | `_id` (ObjectId do MongoDB tự sinh), `created_at`, `action` (`register`/`recognize`), `result`, `full_name`, `phone`, `confidence`, `api_status`, `api_detail`, `detail`; sự kiện nhập từ bản sao lưu/máy cũ có thêm `dedupe_key` để chống trùng. |
+
+Ứng dụng **không dùng bộ đếm `counters` hay ID số nguyên tự cấp**; mọi bản ghi dùng `_id` ObjectId
+do MongoDB sinh và được ứng dụng giữ dưới dạng chuỗi hex 24 ký tự khi xóa/cập nhật. Ứng dụng tự tạo
+index cần thiết khi kết nối lần đầu.
+
+#### Tạo MongoDB Atlas và lấy chuỗi kết nối
+
+1. Tạo tài khoản/cluster trên <https://www.mongodb.com/atlas> (gói miễn phí M0 đủ dùng cho quy mô
+   phòng gym nhỏ).
+2. **Database Access** → *Add New Database User*: tạo user/mật khẩu (quyền đọc/ghi cơ sở dữ liệu
+   FaceGate).
+3. **Network Access** → *Add IP Address*: thêm địa chỉ IP của máy chạy FaceGate (nếu mạng động, có
+   thể tạm dùng `0.0.0.0/0` trong lúc thử nghiệm rồi siết lại).
+4. **Database → Connect → Drivers**: chọn Python/Driver, sao chép chuỗi kết nối dạng
+   `mongodb+srv://<user>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority`.
+   Thay `<password>` bằng mật khẩu thật (che ký tự đặc biệt bằng URL-encoding nếu cần).
+5. Trong FaceGate: đăng nhập admin → **Cài đặt → MONGODB ATLAS**: dán chuỗi kết nối vào **CHUỖI KẾT
+   NỐI MONGODB ATLAS**, nhập **TÊN CƠ SỞ DỮ LIỆU** (mặc định `facegate`), bấm **Kiểm tra kết nối**
+   rồi **Lưu cài đặt**. Khi kết nối thành công, ứng dụng mới chuyển sang dùng cơ sở dữ liệu mới.
+
+Nếu chưa cấu hình hoặc không kết nối được Atlas, ứng dụng vẫn mở được nhưng danh sách/nhật ký trống
+và thao tác thêm người/nhận diện sẽ báo lỗi cho tới khi cấu hình đúng trong **Cài đặt**.
+
+### 8.2. Tệp cục bộ còn lại
 
 Thư mục dữ liệu người dùng (tự tạo):
 
@@ -351,30 +402,51 @@ Có thể ghi đè bằng biến môi trường `FACEGATE_DATA_DIR` (hữu ích 
 
 | File | Nội dung |
 |---|---|
-| `facegate.db` | SQLite: bảng `people` (họ tên, SĐT unique, embedding 128 float32 dạng BLOB, thời điểm tạo) và `events` (nhật ký đăng ký/nhận diện kèm trạng thái gọi Auth API). Mặc định nằm trong thư mục dữ liệu ở bảng trên; có thể chuyển sang thư mục khác trong **Cài đặt → DỮ LIỆU SINH TRẮC** (trường `storage_dir`). |
-| `config.json` | Được tạo khi bấm **Lưu cài đặt** trong tab Cài đặt; gồm `camera_index`, `recognition_window_sec`, `match_threshold`, `storage_dir`. Các khóa cũ (`api_url`, `api_headers`, `api_timeout_sec`, `secondary_screen`) trong file cũ được tự bỏ qua và loại bỏ khi ghi lại. **Luôn nằm ở thư mục dữ liệu mặc định** (không chuyển theo `storage_dir`) để ứng dụng luôn tìm thấy cấu hình khi khởi động. |
+| `config.json` | Được tạo khi bấm **Lưu cài đặt** trong tab Cài đặt; gồm `camera_index`, `recognition_window_sec`, `match_threshold`, `mongodb_uri`, `mongodb_database`, `backup_dir`. Các khóa cũ (`api_url`, `api_headers`, `api_timeout_sec`, `secondary_screen`, `storage_dir`) trong file cũ được tự bỏ qua và loại bỏ khi ghi lại. |
+| `facegate-backup-*.json` | Chỉ có khi admin bấm **Sao lưu ngay**; nếu để trống thư mục sao lưu thì tệp nằm trong thư mục dữ liệu ở bảng trên. |
 | `facegate.log` | Chỉ có khi xảy ra lỗi không mong muốn (dùng để chẩn đoán). |
+| `facegate.db` | **Không còn được tạo mới** bởi phiên bản này. Tệp cũ (nếu còn trên máy) chỉ dùng làm nguồn để nhập qua **Nhập từ máy cũ**. |
 
-### Đổi thư mục lưu dữ liệu sinh trắc (chỉ admin)
+### 8.3. Sao lưu & khôi phục (chỉ admin)
 
-Vào **Cài đặt → DỮ LIỆU SINH TRẮC → THƯ MỤC LƯU DỮ LIỆU SINH TRẮC**: nhập đường dẫn hoặc bấm
-**Chọn thư mục…** (có thể chọn ổ đĩa rời/USB) rồi bấm **Lưu cài đặt**. Quy tắc:
+Vào **Cài đặt → SAO LƯU & NHẬP DỮ LIỆU**:
 
-- **Để trống** = dùng lại thư mục dữ liệu mặc định (`%LOCALAPPDATA%\FaceGate` trên Windows). Đường
-  dẫn tương đối được tính từ thư mục mặc định; đường dẫn được chuẩn hoá tuyệt đối khi lưu.
-- Nếu thư mục đích **chưa có `facegate.db`**: dữ liệu hiện tại (người dùng + nhật ký) được **sao chép**
-  sang `facegate.db` mới bằng SQLite backup API (an toàn kể cả khi đang bật WAL); **bản cũ vẫn giữ
-  nguyên** tại thư mục cũ. Ứng dụng chuyển sang dùng CSDL mới ngay, không cần khởi động lại.
-- Nếu thư mục đích **đã có `facegate.db`**: ứng dụng dùng luôn CSDL có sẵn trong đó (không ghi đè).
-- Không cho đổi khi camera đang quét đăng ký hoặc đang chờ Auth API. Nếu thư mục không tạo/ghi được (hết quyền,
-  đường dẫn trỏ vào file…) → báo lỗi, giữ nguyên CSDL và cấu hình cũ. Nếu lúc khởi động thư mục đã cấu
-  hình không dùng được (ví dụ ổ rời chưa cắm) → tạm quay về thư mục mặc định để ứng dụng vẫn chạy.
-- Nút **Mở thư mục dữ liệu** mở thư mục đang thực sự chứa `facegate.db`.
-- `storage_dir` được lưu trong `config.json` ở thư mục dữ liệu mặc định; khi mở lại ứng dụng sẽ tự mở
-  CSDL tại thư mục đã chọn.
+- **Chọn thư mục lưu bản sao lưu**: nhập đường dẫn hoặc bấm **Chọn thư mục…** (có thể chọn ổ đĩa
+  rời/USB), rồi bấm **Lưu cài đặt** để ghi nhớ vào `backup_dir`. Đường dẫn tương đối được tính từ thư
+  mục dữ liệu FaceGate; để trống = dùng thư mục dữ liệu mặc định.
+- **Sao lưu ngay**: xuất toàn bộ `people` + `events` ra tệp
+  `facegate-backup-YYYYMMDD-HHMMSS.json` trong thư mục đã chọn (không ghi đè tệp cũ; nếu trùng giây
+  sẽ thêm hậu tố `-2`, `-3`…). Bản sao lưu gồm họ tên, SĐT, thời điểm tạo, vector khuôn mặt (base64
+  float32 little-endian), toàn bộ nhật ký kèm trạng thái gọi Auth API và thời điểm xuất.
+- **Nhập bản sao lưu (.json)…**: chọn tệp JSON đã xuất trước đây để gộp vào MongoDB Atlas. Người trùng
+  SĐT được bỏ qua (không ghi đè người đang có), sự kiện trùng được bỏ qua nhờ khóa chống trùng; có thể
+  nhập lại cùng tệp nhiều lần mà không nhân đôi dữ liệu. Kết quả nhập (số người/sự kiện thêm mới, bỏ
+  qua) hiển thị ngay dưới mục này và danh sách/nhật ký được làm mới.
+- Không cho sao lưu/nhập khi camera đang quét đăng ký hoặc đang chờ Auth API. Nếu chưa cấu hình/kết
+  nối được MongoDB Atlas hoặc tệp sai định dạng, ứng dụng báo lỗi và không thay đổi dữ liệu đang có
+  (tệp sao lưu lỗi được kiểm tra toàn bộ trước khi ghi).
+- **Bảo mật tệp sao lưu**: tệp JSON chứa vector khuôn mặt và thông tin cá nhân ở dạng **không mã hóa**.
+  Hãy cất giữ cẩn thận, tránh chia sẻ công khai. Không có ảnh gốc nào được lưu.
 
-**Sao lưu / chuyển máy**: sao chép `facegate.db` (đang dùng) cùng `config.json`; nếu đang để thư mục mặc
-định thì sao chép cả thư mục dữ liệu. Không có ảnh gốc nào được lưu.
+### 8.4. Nhập dữ liệu từ máy đang chạy FaceGate bản cũ
+
+Bản FaceGate cũ lưu dữ liệu trong `facegate.db` (SQLite) ở `%LOCALAPPDATA%\FaceGate\` hoặc trong
+`storage_dir` đã chọn. Để chuyển sang MongoDB Atlas:
+
+1. Trên **máy cũ**, đóng ứng dụng FaceGate (để SQLite ghi hết dữ liệu vào đĩa). Sao chép tệp
+   `facegate.db` — nếu trong thư mục có `facegate.db-wal` / `facegate.db-shm` thì sao chép cả ba
+   (hoặc sao chép cả thư mục dữ liệu) sang USB/máy mới.
+2. Trên **máy mới**, cấu hình MongoDB Atlas trong **Cài đặt** như mục 8.1.
+3. Vẫn trong **Cài đặt → SAO LƯU & NHẬP DỮ LIỆU**, bấm **Nhập từ máy cũ (facegate.db)…**, chọn tệp
+   `facegate.db` đã sao chép. Ứng dụng **chỉ đọc** tệp cũ (không sửa tệp), nhập toàn bộ hồ sơ người
+   dùng (giữ thời điểm tạo và vector khuôn mặt) và nhật ký (kể cả trạng thái gọi Auth API) lên
+   MongoDB Atlas, rồi làm mới **Danh sách** / **Nhật ký**.
+4. Có thể nhập lại cùng tệp nếu cần: người trùng SĐT và sự kiện đã có sẽ được bỏ qua an toàn. Nếu tệp
+   không phải SQLite/`facegate.db` hợp lệ hoặc thiếu bảng/cột cần thiết, ứng dụng báo lỗi tiếng Việt
+   và không ghi dữ liệu dở dang.
+
+Lưu ý: tính năng này chỉ nhập dữ liệu từ `facegate.db` cũ; sau khi nhập, phiên bản mới chỉ làm việc với
+MongoDB Atlas. Không cần (và không nên) giữ `storage_dir` trong `config.json` — khóa cũ tự bị bỏ qua.
 
 ---
 
@@ -384,9 +456,22 @@ Vào **Cài đặt → DỮ LIỆU SINH TRẮC → THƯ MỤC LƯU DỮ LIỆU S
   **lớn nhất (gần camera nhất)** và bỏ qua các khuôn mặt nhỏ phía sau. Chưa hỗ trợ nhiều người cùng lúc
   trong một lần xác thực.
 - Chất lượng phụ thuộc ánh sáng, góc mặt, độ phân giải camera và khoảng cách (mặt cần đủ lớn, ≥ 120 px bề rộng khi đăng ký).
-- Vector khuôn mặt lưu trong SQLite **không được mã hoá** – hãy bảo vệ thư mục dữ liệu/máy tính như dữ liệu cá nhân. Embedding không thể tái tạo ảnh gốc nhưng vẫn là dữ liệu sinh trắc học.
-- Auth API chỉ được gọi qua loopback `127.0.0.1` (cổng `5088–5098`), không gửi token và bỏ qua proxy hệ thống; ứng dụng không gửi dữ liệu khuôn mặt ra ngoài máy. Hãy bảo đảm chỉ ứng dụng GymManagement Auth API thật mới chiếm các cổng này trên máy chấm công.
-- **Danh sách** và **Cài đặt** được ẩn khỏi sidebar khi chưa đăng nhập và bảo vệ bằng tài khoản quản trị cố định (`admin` / `010605`) nhúng trong mã nguồn `app/auth.py`; phiên đăng nhập chỉ lưu trong bộ nhớ và `config.json` không được mã hoá. **Nhận diện**, **Thêm người**, **Nhật ký** không yêu cầu đăng nhập. Người có quyền truy cập file trên máy vẫn đọc được CSDL/config, nên hãy bảo vệ máy và thư mục dữ liệu (kể cả thư mục `storage_dir` nếu chọn nơi khác).
+- Vector khuôn mặt lưu trên MongoDB Atlas và tệp sao lưu JSON **không được mã hoá ở tầng ứng dụng** –
+  hãy bảo vệ tài khoản Atlas, chuỗi kết nối, máy tính và tệp sao lưu như dữ liệu cá nhân. Embedding
+  không thể tái tạo ảnh gốc nhưng vẫn là dữ liệu sinh trắc học. Atlas mã hoá dữ liệu khi truyền
+  (TLS) và khi lưu trữ theo chính sách của dịch vụ.
+- **Chuỗi kết nối MongoDB Atlas** (có thể chứa user/mật khẩu) được lưu dạng văn bản trong
+  `config.json` trên máy chạy FaceGate; hãy dùng user Atlas chỉ có quyền trên cơ sở dữ liệu FaceGate,
+  bảo vệ `config.json` và không đưa file này lên kho công khai. Có thể thu hồi/đổi mật khẩu user Atlas
+  bất cứ lúc nào rồi cập nhật lại trong **Cài đặt**.
+- Auth API chỉ được gọi qua loopback `127.0.0.1` (cổng `5088–5098`), không gửi token và bỏ qua proxy
+  hệ thống; ứng dụng không gửi ảnh khuôn mặt ra ngoài máy (chỉ gửi vector đặc trưng tới MongoDB Atlas).
+  Hãy bảo đảm chỉ ứng dụng GymManagement Auth API thật mới chiếm các cổng này trên máy chấm công.
+- **Danh sách** và **Cài đặt** được ẩn khỏi sidebar khi chưa đăng nhập và bảo vệ bằng tài khoản quản
+  trị cố định (`admin` / `010605`) nhúng trong mã nguồn `app/auth.py`; phiên đăng nhập chỉ lưu trong
+  bộ nhớ và `config.json` không được mã hoá. **Nhận diện**, **Thêm người**, **Nhật ký** không yêu cầu
+  đăng nhập. Người có quyền truy cập file trên máy vẫn đọc được `config.json` và các bản sao lưu, nên
+  hãy bảo vệ máy và thư mục lưu bản sao lưu.
 
 ---
 
@@ -394,20 +479,22 @@ Vào **Cài đặt → DỮ LIỆU SINH TRẮC → THƯ MỤC LƯU DỮ LIỆU S
 
 | Hiện tượng | Cách khắc phục |
 |---|---|
+| “Không kết nối được MongoDB Atlas” / báo lỗi khi thêm người, xem danh sách | Đăng nhập admin → **Cài đặt → MONGODB ATLAS**: kiểm tra chuỗi kết nối, user/mật khẩu, tên cơ sở dữ liệu; bấm **Kiểm tra kết nối**. Kiểm tra máy có Internet, IP máy đã được thêm trong **Network Access** của Atlas, user có quyền đọc/ghi. Nếu vừa đổi mật khẩu/user Atlas, cập nhật lại chuỗi kết nối rồi **Lưu cài đặt**. Chưa cấu hình Atlas thì ứng dụng không có dữ liệu sinh trắc để nhận diện/đăng ký. |
 | “Không thể mở camera (index 0)…” | Kiểm tra camera đã cắm/bật, không bị Zoom/Teams/trình duyệt chiếm dụng; cấp quyền Camera cho ứng dụng (Windows Settings → Privacy → Camera); thử đổi chỉ số camera trong Cài đặt (1, 2…). Camera tự thử mở lại khi thiết bị sẵn sàng. |
 | Báo **“Không xác thực được”** | Ứng dụng không dò thấy GymManagement Auth API hoặc API trả lỗi. Kiểm tra ứng dụng Auth API đã chạy và đang nghe trong `127.0.0.1:5088–5098`; thử mở `http://127.0.0.1:5088/api/health` (hoặc cổng tương ứng) phải trả `{"status":"ok","service":"GymManagement Auth API",...}`. Xem chi tiết lỗi ở thẻ **KẾT QUẢ** trên trang **Nhận diện**, pill API ở trang **Nhật ký** hoặc **Cài đặt → Nhật ký gọi API** (cột Chi tiết). |
-| Báo **“Xác thực thất bại”** (pill *Không hợp lệ*) | Khuôn mặt đã khớp dữ liệu cục bộ nhưng Auth API trả về `false`. Kiểm tra họ tên/SĐT của học viên và trạng thái gói đăng ký trong CSDL của Auth API. |
-| Nhận diện hay báo **“Người dùng không tồn tại”** | Khuôn mặt không có trong dữ liệu sinh trắc cục bộ (hoặc chưa có người nào được đăng ký). Đăng ký người dùng mới, hoặc đăng ký lại ở nơi đủ sáng, mặt nhìn thẳng; có thể giảm nhẹ ngưỡng khớp hoặc tăng thời gian chờ khuôn mặt lạ trong Cài đặt (không nên giảm ngưỡng quá thấp để tránh nhầm người). |
-| Camera đang mở nhưng không nhận diện | Ở trang **Nhận diện**, ứng dụng chỉ detect khi phát hiện chuyển động hoặc khi nhấn **`F9`** (trang **Thêm người** chỉ xem trước cho tới khi bấm **Bắt đầu quét khuôn mặt**). Kiểm tra khuôn mặt nằm trong khung hình, có chuyển động nhẹ và CSDL đã có người được đăng ký. |
+| Báo **“Xác thực thất bại”** (pill *Không hợp lệ*) | Khuôn mặt đã khớp dữ liệu sinh trắc trên Atlas nhưng Auth API trả về `false`. Kiểm tra họ tên/SĐT của học viên và trạng thái gói đăng ký trong CSDL của Auth API. |
+| Nhận diện hay báo **“Người dùng không tồn tại”** | Khuôn mặt không có trong dữ liệu sinh trắc trên MongoDB Atlas (hoặc chưa có người nào được đăng ký/chưa nhập dữ liệu cũ). Kiểm tra kết nối Atlas trong Cài đặt, đăng ký người dùng mới, hoặc nhập lại từ máy cũ/bản sao lưu. Nếu nhận diện nhầm do chất lượng ảnh: đăng ký lại ở nơi đủ sáng, mặt nhìn thẳng; có thể giảm nhẹ ngưỡng khớp hoặc tăng thời gian chờ khuôn mặt lạ trong Cài đặt (không nên giảm ngưỡng quá thấp để tránh nhầm người). |
+| Camera đang mở nhưng không nhận diện | Ở trang **Nhận diện**, ứng dụng chỉ detect khi phát hiện chuyển động hoặc khi nhấn **`F9`** (trang **Thêm người** chỉ xem trước cho tới khi bấm **Bắt đầu quét khuôn mặt**). Kiểm tra khuôn mặt nằm trong khung hình, có chuyển động nhẹ và CSDL trên Atlas đã có người được đăng ký. |
 | Không thấy **Danh sách** / **Cài đặt** trên sidebar | Hai mục này bị ẩn khi chưa đăng nhập. Bấm **Đăng nhập quản trị** ở thẻ **QUẢN TRỊ** cuối sidebar và nhập `admin` / `010605`; sau khi đăng nhập hai mục sẽ hiện ra. Nếu đang ở trong trang quản trị mà bấm **Đăng xuất**, ứng dụng quay về **Nhận diện** và ẩn lại hai mục. |
+| Không sao lưu/nhập được | Kiểm tra thư mục sao lưu tồn tại/ghi được, đã chọn đúng tệp `.json` hoặc `facegate.db`, và đang không quét đăng ký/chờ Auth API. Với máy cũ, đóng FaceGate cũ trước khi sao chép `facegate.db` (kèm `-wal`/`-shm` nếu có). |
+| Đã nhập bản sao lưu/máy cũ nhưng thiếu người | Nhập dùng nguyên tắc gộp: người trùng SĐT (đã có trên Atlas) được bỏ qua, không ghi đè. Xem thông báo kết quả dưới mục **SAO LƯU & NHẬP DỮ LIỆU** (số thêm mới / bỏ qua). Nếu muốn khôi phục hoàn toàn, dùng một tên cơ sở dữ liệu Atlas mới rồi nhập lại. |
 | Shortcut ngoài Desktop bị mất/trắng icon | Chạy lại `install_windows.bat` (hoặc `powershell -ExecutionPolicy Bypass -File tools\create_windows_shortcut.ps1 -ExePath "<đường dẫn>\FaceGate.exe"`) để tạo lại shortcut có `IconLocation = "<exe>,0"`. Không copy `FaceGate.exe` ra chỗ khác mà giữ shortcut cũ trỏ tới đường dẫn cũ; nếu đã di chuyển file, tạo shortcut mới trỏ tới vị trí mới. Trên Windows, có thể xóa cache icon Explorer (`ie4uinit.exe -show`) nếu icon cũ còn lưu. |
 | Đăng ký báo “Khuôn mặt quá nhỏ” | Đưa mặt lại gần camera hơn (bề rộng mặt ≥ 120 px); nếu có nhiều người, ứng dụng ưu tiên khuôn mặt lớn nhất (gần camera nhất). |
-| Muốn đổi chỗ lưu dữ liệu sinh trắc | Đăng nhập admin → **Cài đặt → DỮ LIỆU SINH TRẮC**: nhập/chọn thư mục mới → **Lưu cài đặt**. Dữ liệu hiện tại được sao chép sang thư mục mới (bản cũ giữ nguyên). Nếu ổ rời chưa cắm khi mở ứng dụng, ứng dụng tạm dùng thư mục mặc định cho tới khi ổ được cắm lại và mở lại ứng dụng. |
-| Muốn xoá toàn bộ dữ liệu | Đóng ứng dụng, xoá `facegate.db` (trong thư mục dữ liệu mặc định hoặc trong thư mục `storage_dir` đã chọn) và `config.json` trong thư mục dữ liệu mặc định; hoặc xóa từng người trong tab Danh sách (admin). |
+| Muốn xoá toàn bộ dữ liệu | Dùng MongoDB Atlas (Collections → `people`/`events` → Delete Documents, hoặc xoá database) hoặc xóa từng người trong tab **Danh sách** (admin) và xóa nhật ký ở trang **Nhật ký**. Muốn xoá cấu hình cục bộ, đóng ứng dụng rồi xoá `config.json` trong thư mục dữ liệu (và các tệp sao lưu nếu muốn). |
 
 ---
 
 ## 11. Giấy phép / nguồn model
 
 - Model YuNet & SFace lấy từ [opencv_zoo](https://github.com/opencv/opencv_zoo) (giấy phép MIT/Apache theo repo gốc của OpenCV).
-- Ứng dụng dùng OpenCV (`opencv-python-headless`), NumPy, PySide6 (Qt for Python – LGPLv3).
+- Ứng dụng dùng OpenCV (`opencv-python-headless`), NumPy, PySide6 (Qt for Python – LGPLv3), PyMongo (Apache 2.0) để kết nối MongoDB Atlas; test dùng thêm `mongomock`.

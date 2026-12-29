@@ -4,13 +4,14 @@ import unittest
 from pathlib import Path
 
 from app.config import (
+    MONGODB_DATABASE,
     AppConfig,
     default_config,
     load_config,
+    mongodb_database_error,
     save_config,
     validate_config_form,
 )
-from app.paths import DB_FILENAME, resolve_storage_dir
 from app.utils import (
     api_status_state,
     api_status_text,
@@ -27,13 +28,25 @@ class ConfigTests(unittest.TestCase):
             camera_index=-3,
             recognition_window_sec=1,
             match_threshold=2.0,
-            storage_dir="  D:\\FaceGateData  ",
+            mongodb_uri="  mongodb+srv://user:pass@cluster.example.net/  ",
+            mongodb_database="  facegate_prod  ",
+            backup_dir="  /backups/facegate  ",
         ).normalized()
         self.assertEqual(cfg.camera_index, 0)
         self.assertEqual(cfg.recognition_window_sec, 3.0)
         self.assertEqual(cfg.match_threshold, 0.95)
-        self.assertEqual(cfg.storage_dir, "D:\\FaceGateData")
-        self.assertEqual(AppConfig(storage_dir=None).normalized().storage_dir, "")
+        self.assertEqual(cfg.mongodb_uri, "mongodb+srv://user:pass@cluster.example.net/")
+        self.assertEqual(cfg.mongodb_database, "facegate_prod")
+        self.assertEqual(cfg.backup_dir, "/backups/facegate")
+        self.assertEqual(AppConfig(mongodb_uri=None).normalized().mongodb_uri, "")
+        self.assertEqual(AppConfig(backup_dir=None).normalized().backup_dir, "")
+        self.assertEqual(
+            AppConfig(mongodb_database="bad/name").normalized().mongodb_database,
+            MONGODB_DATABASE,
+        )
+        # Không còn tùy chọn thư mục lưu dữ liệu cục bộ / SQLite.
+        self.assertFalse(hasattr(cfg, "storage_dir"))
+        self.assertNotIn("storage_dir", cfg.to_dict())
         # Màn hình phụ đã bị loại bỏ khỏi cấu hình.
         self.assertFalse(hasattr(cfg, "secondary_screen"))
         # Auth API luôn tự dò cổng: không còn cấu hình URL/header/timeout thủ công.
@@ -56,12 +69,14 @@ class ConfigTests(unittest.TestCase):
                 camera_index=1,
                 recognition_window_sec=12.0,
                 match_threshold=0.42,
-                storage_dir="/var/lib/facegate-data",
+                mongodb_uri="mongodb+srv://user:secret@cluster0.example.net/?retryWrites=true",
+                mongodb_database="facegate_prod",
+                backup_dir="D:\\FaceGateBackups",
             )
             save_config(path, cfg)
             loaded = load_config(path)
             self.assertEqual(loaded, cfg.normalized())
-            self.assertEqual(loaded.storage_dir, "/var/lib/facegate-data")
+            self.assertEqual(loaded.mongodb_database, "facegate_prod")
             raw = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(
                 set(raw.keys()),
@@ -69,15 +84,17 @@ class ConfigTests(unittest.TestCase):
                     "camera_index",
                     "recognition_window_sec",
                     "match_threshold",
-                    "storage_dir",
+                    "mongodb_uri",
+                    "mongodb_database",
+                    "backup_dir",
                 },
             )
             self.assertEqual(raw["camera_index"], 1)
             self.assertEqual(raw["recognition_window_sec"], 12.0)
             self.assertEqual(raw["match_threshold"], 0.42)
-            self.assertEqual(raw["storage_dir"], "/var/lib/facegate-data")
+            self.assertEqual(raw["backup_dir"], "D:\\FaceGateBackups")
 
-    def test_legacy_api_and_secondary_fields_are_ignored_and_removed_on_save(self):
+    def test_legacy_api_secondary_and_storage_fields_are_ignored_and_removed_on_save(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
             path.write_text(
@@ -90,6 +107,7 @@ class ConfigTests(unittest.TestCase):
                         "recognition_window_sec": 8.0,
                         "match_threshold": 0.5,
                         "secondary_screen": "screen:1",
+                        "storage_dir": "D:\\FaceGateData",
                     }
                 ),
                 encoding="utf-8",
@@ -99,14 +117,23 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(loaded.recognition_window_sec, 8.0)
             self.assertEqual(loaded.match_threshold, 0.5)
             self.assertFalse(hasattr(loaded, "secondary_screen"))
+            self.assertFalse(hasattr(loaded, "storage_dir"))
+            self.assertNotIn("storage_dir", loaded.to_dict())
             self.assertNotIn("api_url", loaded.to_dict())
             self.assertNotIn("secondary_screen", loaded.to_dict())
 
             save_config(path, loaded)
             raw = json.loads(path.read_text(encoding="utf-8"))
-            for removed in ("api_url", "api_timeout_sec", "api_headers", "secondary_screen"):
+            for removed in (
+                "api_url",
+                "api_timeout_sec",
+                "api_headers",
+                "secondary_screen",
+                "storage_dir",
+            ):
                 self.assertNotIn(removed, raw)
             self.assertEqual(raw["camera_index"], 2)
+            self.assertEqual(raw["mongodb_database"], "facegate")
 
     def test_missing_or_corrupt_file_falls_back_to_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,12 +151,21 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(cfg, default_config())
 
-        cfg, err = validate_config_form(1, 12, 0.42, "  /data/facegate  ")
+        cfg, err = validate_config_form(
+            1,
+            12,
+            0.42,
+            "  mongodb+srv://user:pass@cluster.example.net/  ",
+            "  facegate_prod  ",
+            "  /backups  ",
+        )
         self.assertIsNone(err)
         self.assertEqual(cfg.camera_index, 1)
         self.assertEqual(cfg.recognition_window_sec, 12.0)
         self.assertEqual(cfg.match_threshold, 0.42)
-        self.assertEqual(cfg.storage_dir, "/data/facegate")
+        self.assertEqual(cfg.mongodb_uri, "mongodb+srv://user:pass@cluster.example.net/")
+        self.assertEqual(cfg.mongodb_database, "facegate_prod")
+        self.assertEqual(cfg.backup_dir, "/backups")
 
         # Giá trị ngoài khoảng được kẹp về giới hạn hợp lệ.
         cfg, err = validate_config_form(-5, 1, 5.0)
@@ -144,20 +180,20 @@ class ConfigTests(unittest.TestCase):
                 self.assertIsNone(cfg)
                 self.assertIn("không hợp lệ", err or "")
 
+        for bad_db in ("", "bad/name", "has space", "a.b"):
+            with self.subTest(bad_db=bad_db):
+                cfg, err = validate_config_form(0, 10, 0.363, "mongodb://x", bad_db, "")
+                self.assertIsNone(cfg)
+                self.assertIn("Tên cơ sở dữ liệu", err or "")
 
-class StoragePathTests(unittest.TestCase):
-    def test_resolve_storage_dir(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fallback = Path(tmp) / "default"
-            self.assertEqual(resolve_storage_dir("", fallback), fallback.absolute())
-            self.assertEqual(resolve_storage_dir("   ", fallback), fallback.absolute())
-            self.assertEqual(
-                resolve_storage_dir("face-data", fallback),
-                (fallback / "face-data").absolute(),
-            )
-            absolute = Path(tmp) / "elsewhere"
-            self.assertEqual(resolve_storage_dir(str(absolute), fallback), absolute.absolute())
-        self.assertEqual(DB_FILENAME, "facegate.db")
+
+class MongoDBNameTests(unittest.TestCase):
+    def test_database_name_validation(self):
+        self.assertIsNone(mongodb_database_error("facegate"))
+        self.assertIsNone(mongodb_database_error("facegate_prod_2026"))
+        for bad in ("", "   ", "a/b", "a\\b", "a b", "a.b", 'a"b', "a$b", "x" * 64):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(mongodb_database_error(bad))
 
 
 class UtilsTests(unittest.TestCase):

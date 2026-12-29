@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -31,9 +30,16 @@ from app.api_client import (
 from app.assets import app_icon, load_pixmap
 from app.auth import verify_admin_credentials
 from app.camera_worker import LiveCameraWorker
-from app.config import AppConfig, load_config, save_config
-from app.database import Database, DuplicatePhoneError, Person, copy_database
-from app.paths import DB_FILENAME, config_path, data_dir, resolve_storage_dir
+from app.config import AppConfig, load_config, save_config, validate_config_form
+from app.backup import (
+    export_backup,
+    import_backup,
+    import_legacy_database,
+    next_backup_path,
+    resolve_backup_dir,
+)
+from app.database import Database, DuplicatePhoneError, Person
+from app.paths import config_path, data_dir
 from app.ui.log_page import LogPage
 from app.ui.login_dialog import AdminLoginDialog
 from app.ui.people_page import PeoplePage
@@ -78,13 +84,10 @@ class MainWindow(QMainWindow):
         self.config = (config or load_config(self._config_file)).normalized()
         if database is not None:
             self.db = database
-            self._storage_dir = (
-                Path(database.path).expanduser().absolute().parent
-            )
+            self._owns_db = False
         else:
-            # Thư mục lưu dữ liệu sinh trắc (facegate.db) có thể đổi trong Cài đặt.
-            self._storage_dir = self._open_storage_dir(self.config.storage_dir)
-            self.db = Database(self._storage_dir / DB_FILENAME)
+            self.db = Database(self.config.mongodb_uri, self.config.mongodb_database)
+            self._owns_db = True
 
         # Trạng thái runtime
         self._state = _STATE_IDLE
@@ -96,7 +99,7 @@ class MainWindow(QMainWindow):
         self._pending_person: tuple[str, str] | None = None
         self._register_outcome: str | None = None
         self._camera_error_detail = ""
-        self._latest_event_id: int | None = None
+        self._latest_event_id: str | None = None
         self._latest_auth_info: tuple[str, str, float] | None = None
         self._auth_seq = 0
         self._last_frame = None
@@ -266,7 +269,10 @@ class MainWindow(QMainWindow):
         self.log_page.clear_requested.connect(self._on_clear_log)
 
         self.settings_page.save_requested.connect(self._on_save_settings)
-        self.settings_page.open_data_dir_requested.connect(self._open_data_dir)
+        self.settings_page.test_connection_requested.connect(self._on_test_connection)
+        self.settings_page.backup_requested.connect(self._on_backup)
+        self.settings_page.legacy_import_requested.connect(self._on_import_legacy)
+        self.settings_page.backup_import_requested.connect(self._on_import_backup)
         self.settings_page.refresh_api_log_requested.connect(self._refresh_log)
 
         self.auth_btn.clicked.connect(self._on_auth_clicked)
@@ -275,34 +281,6 @@ class MainWindow(QMainWindow):
     @property
     def is_admin(self) -> bool:
         return self._admin
-
-    @property
-    def storage_dir(self) -> Path:
-        """Thư mục hiện đang lưu dữ liệu sinh trắc (facegate.db)."""
-        return self._storage_dir
-
-    def _open_storage_dir(self, configured: str) -> Path:
-        """Chuẩn bị thư mục lưu dữ liệu sinh trắc khi khởi động.
-
-        Nếu thư mục đã cấu hình không dùng được (ổ rời chưa cắm, không có quyền…)
-        thì quay về thư mục dữ liệu mặc định để ứng dụng vẫn chạy được.
-        """
-        target = resolve_storage_dir(configured, self._data_dir)
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-            if not target.is_dir():
-                raise OSError("Đường dẫn không phải là thư mục.")
-            return target
-        except OSError:
-            fallback = resolve_storage_dir("", self._data_dir)
-            fallback.mkdir(parents=True, exist_ok=True)
-            return fallback
-
-    @staticmethod
-    def _same_path(a: Path, b: Path) -> bool:
-        return os.path.normcase(os.path.realpath(str(a))) == os.path.normcase(
-            os.path.realpath(str(b))
-        )
 
     def login_admin(self, username: str, password: str) -> bool:
         """Đăng nhập quản trị (admin / 010605). Sai thì không đổi trạng thái."""
@@ -319,8 +297,8 @@ class MainWindow(QMainWindow):
         self._admin = False
         self._update_auth_ui()
         try:
-            # Bỏ mọi chỉnh sửa chưa lưu (camera, thư mục dữ liệu) khỏi form Cài đặt.
-            self.settings_page.load_config(self.config, self._storage_dir)
+            # Bỏ mọi chỉnh sửa chưa lưu (camera, MongoDB, sao lưu) khỏi form Cài đặt.
+            self.settings_page.load_config(self.config)
         except Exception:  # noqa: BLE001
             pass
         if self._current_key in _ADMIN_ONLY_PAGES:
@@ -389,7 +367,7 @@ class MainWindow(QMainWindow):
         elif key == "recognize":
             self.recognize_page.set_window_seconds(self.config.recognition_window_sec)
         elif key == "settings":
-            self.settings_page.load_config(self.config, self._storage_dir)
+            self.settings_page.load_config(self.config)
             self._refresh_log()
         self._sync_worker_mode()
 
@@ -425,9 +403,9 @@ class MainWindow(QMainWindow):
     def _apply_config_to_ui(self) -> None:
         cfg = self.config
         self.recognize_page.set_window_seconds(cfg.recognition_window_sec)
-        self.settings_page.load_config(cfg, self._storage_dir)
+        self.settings_page.load_config(cfg)
 
-    def _get_person(self, person_id: int) -> Person | None:
+    def _get_person(self, person_id: str) -> Person | None:
         for person in self._people_cache:
             if person.id == person_id:
                 return person
@@ -785,7 +763,7 @@ class MainWindow(QMainWindow):
         self.register_page.set_scan_cancelled()
 
     # ==================================================================== API
-    def _try_add_event(self, **kwargs) -> int | None:
+    def _try_add_event(self, **kwargs) -> str | None:
         try:
             return self.db.add_event(**kwargs)
         except Exception:  # noqa: BLE001 - lỗi ghi log không được chặn luồng chính
@@ -793,7 +771,7 @@ class MainWindow(QMainWindow):
 
     def _send_verify(
         self,
-        event_id: int | None,
+        event_id: str | None,
         name: str,
         phone: str,
         seq: int | None = None,
@@ -805,7 +783,7 @@ class MainWindow(QMainWindow):
         worker = AuthVerifyWorker(name=name, phone=phone, client=self._api_client, parent=self)
         self._api_workers.add(worker)
 
-        def on_done(result, eid: int | None = event_id, s: int = seq) -> None:
+        def on_done(result, eid: str | None = event_id, s: int = seq) -> None:
             self._on_api_done(eid, result, s)
 
         worker.done.connect(on_done)
@@ -815,7 +793,7 @@ class MainWindow(QMainWindow):
 
     def _on_api_done(
         self,
-        event_id: int | None,
+        event_id: str | None,
         result,
         seq: int | None = None,
     ) -> None:
@@ -863,54 +841,35 @@ class MainWindow(QMainWindow):
     # ================================================================ CÀI ĐẶT
     def _on_save_settings(self, cfg: AppConfig) -> None:
         cfg = cfg.normalized()
-        default_dir = resolve_storage_dir("", self._data_dir)
-        try:
-            target_dir = resolve_storage_dir(cfg.storage_dir, self._data_dir)
-        except (OSError, ValueError) as exc:
-            self.settings_page.set_feedback(f"Đường dẫn lưu dữ liệu không hợp lệ: {exc}", False)
-            return
-        cfg.storage_dir = "" if self._same_path(target_dir, default_dir) else str(target_dir)
-
-        changing = not self._same_path(target_dir, self._storage_dir)
-        if changing and (self._state != _STATE_IDLE or bool(self._api_workers)):
-            self.settings_page.set_feedback(
-                "Không thể đổi thư mục lưu dữ liệu khi camera đang quét đăng ký hoặc đang chờ "
-                "Auth API. Vui lòng thử lại sau.",
-                False,
-            )
-            return
-
+        old_cfg = self.config
+        mongo_changed = (
+            cfg.mongodb_uri != old_cfg.mongodb_uri
+            or cfg.mongodb_database != old_cfg.mongodb_database
+        )
         new_db: Database | None = None
-        copied = False
-        target_existed = False
-        if changing:
-            try:
-                target_dir.mkdir(parents=True, exist_ok=True)
-                if not target_dir.is_dir():
-                    raise OSError("Đường dẫn không phải là thư mục.")
-                probe = target_dir / f".facegate_write_test_{os.getpid()}"
-                probe.write_bytes(b"")
-                probe.unlink()
-            except OSError as exc:
+        if mongo_changed:
+            if self._state != _STATE_IDLE or bool(self._api_workers):
                 self.settings_page.set_feedback(
-                    f"Không ghi được vào thư mục lưu dữ liệu {target_dir}: {exc}", False
+                    "Không thể đổi kết nối MongoDB Atlas khi camera đang quét đăng ký hoặc đang chờ "
+                    "Auth API. Vui lòng thử lại sau.",
+                    False,
                 )
                 return
-
-            target_db_path = target_dir / DB_FILENAME
-            current_db_path = Path(self.db.path).expanduser().absolute()
-            target_existed = target_db_path.exists()
-            try:
-                if not target_existed and current_db_path.is_file():
-                    # Mang dữ liệu sinh trắc hiện có sang thư mục mới (giữ nguyên bản cũ).
-                    copy_database(current_db_path, target_db_path)
-                    copied = True
-                new_db = Database(target_db_path)
-            except Exception as exc:  # noqa: BLE001
-                if not target_existed:
-                    self._remove_created_db(target_db_path)
+            if not cfg.mongodb_uri:
                 self.settings_page.set_feedback(
-                    f"Không mở được dữ liệu sinh trắc tại {target_dir}: {exc}", False
+                    "Vui lòng nhập chuỗi kết nối MongoDB Atlas.", False
+                )
+                return
+            new_db = Database(cfg.mongodb_uri, cfg.mongodb_database)
+            try:
+                new_db.ping()
+            except Exception as exc:  # noqa: BLE001
+                new_db.close()
+                self.settings_page.set_feedback(
+                    f"Không kết nối được MongoDB Atlas: {exc}", False
+                )
+                self.settings_page.set_connection_status(
+                    f"Kết nối thất bại: {exc}", False
                 )
                 return
 
@@ -918,20 +877,31 @@ class MainWindow(QMainWindow):
         try:
             save_config(self._config_file, cfg)
         except OSError as exc:
-            if changing and not target_existed:
-                # Không để lại file CSDL dở dang trong thư mục đích khi chưa lưu được cấu hình.
-                self._remove_created_db(target_db_path)
+            if new_db is not None:
+                new_db.close()
             self.settings_page.set_feedback(f"Không ghi được config.json: {exc}", False)
             return
 
         self.config = cfg
-        if changing and new_db is not None:
+        if mongo_changed and new_db is not None:
+            old_db = self.db
+            old_owned = self._owns_db
             self.db = new_db
-            self._storage_dir = target_dir
+            self._owns_db = True
+            if old_owned and hasattr(old_db, "close"):
+                try:
+                    old_db.close()
+                except Exception:  # noqa: BLE001
+                    pass
             self._latest_event_id = None
             self._latest_auth_info = None
             self._refresh_people_data()
             self._refresh_log()
+            self.settings_page.set_connection_status(
+                f"Kết nối MongoDB Atlas thành công · cơ sở dữ liệu: {cfg.mongodb_database}.",
+                True,
+            )
+
         self.recognize_page.set_window_seconds(self.config.recognition_window_sec)
         camera_changed = self.config.camera_index != old_camera_index
         if camera_changed and self._camera_enabled and self._state == _STATE_IDLE:
@@ -942,39 +912,96 @@ class MainWindow(QMainWindow):
                 match_threshold=self.config.match_threshold,
                 window_sec=self.config.recognition_window_sec,
             )
-        # Hiển thị đúng đường dẫn tuyệt đối hiện hành (xóa feedback cũ nếu có).
-        self.settings_page.storage_edit.setText(str(self._storage_dir))
-        if changing:
-            if copied:
-                note = (
-                    "Đã sao chép dữ liệu sinh trắc hiện tại sang thư mục mới "
-                    "(bản cũ được giữ nguyên)."
-                )
-            elif target_existed:
-                note = "Đang dùng dữ liệu sinh trắc có sẵn trong thư mục mới."
-            else:
-                note = "Dữ liệu sinh trắc mới sẽ được lưu tại thư mục này."
-            self.settings_page.set_feedback(f"Đã lưu cài đặt. {note}", True)
+        if mongo_changed:
+            self.settings_page.set_feedback(
+                "Đã lưu cài đặt. Đã áp dụng kết nối MongoDB Atlas mới.", True
+            )
         else:
             self.settings_page.set_feedback(
                 "Đã lưu cài đặt. Cấu hình mới đã được áp dụng.", True
             )
 
-    @staticmethod
-    def _remove_created_db(db_file: Path) -> None:
-        """Xoá file CSDL vừa tạo/copy dở (kèm file WAL/SHM) khi lưu cài đặt thất bại."""
-        for suffix in ("", "-wal", "-shm"):
-            try:
-                Path(f"{db_file}{suffix}").unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    def _open_data_dir(self) -> None:
+    def _on_test_connection(self) -> None:
+        page = self.settings_page
+        cfg, error = validate_config_form(
+            camera_index=int(page.camera_spin.value()),
+            window_sec=float(page.window_spin.value()),
+            threshold=float(page.threshold_spin.value()),
+            mongodb_uri=page.mongodb_uri_edit.text().strip(),
+            mongodb_database=page.mongodb_db_edit.text().strip(),
+            backup_dir=page.backup_dir_text(),
+        )
+        if error or cfg is None:
+            page.set_connection_status(error or "Thông tin MongoDB không hợp lệ.", False)
+            return
+        if not cfg.mongodb_uri:
+            page.set_connection_status(
+                "Vui lòng nhập chuỗi kết nối MongoDB Atlas trước khi kiểm tra.", False
+            )
+            return
+        test_db = Database(cfg.mongodb_uri, cfg.mongodb_database)
         try:
-            self._storage_dir.mkdir(parents=True, exist_ok=True)
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._storage_dir)))
+            test_db.ping()
         except Exception as exc:  # noqa: BLE001
-            self.settings_page.set_feedback(f"Không mở được thư mục: {exc}", False)
+            page.set_connection_status(f"Kết nối thất bại: {exc}", False)
+        else:
+            page.set_connection_status(
+                f"Kết nối thành công tới MongoDB Atlas · cơ sở dữ liệu: {cfg.mongodb_database}.",
+                True,
+            )
+        finally:
+            test_db.close()
+
+    def _data_busy(self) -> bool:
+        return self._state != _STATE_IDLE or bool(self._api_workers)
+
+    def _on_backup(self) -> None:
+        if self._data_busy():
+            self.settings_page.set_data_feedback(
+                "Không thể sao lưu khi camera đang quét đăng ký hoặc đang chờ Auth API. "
+                "Vui lòng thử lại sau.",
+                False,
+            )
+            return
+        target_dir = resolve_backup_dir(
+            self.settings_page.backup_dir_text(), self._data_dir
+        )
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            if not target_dir.is_dir():
+                raise OSError("Đường dẫn không phải là thư mục.")
+            saved = export_backup(self.db, next_backup_path(target_dir))
+        except Exception as exc:  # noqa: BLE001
+            self.settings_page.set_data_feedback(f"Không sao lưu được: {exc}", False)
+            return
+        self.settings_page.set_data_feedback(f"Đã sao lưu dữ liệu vào: {saved}", True)
+
+    def _on_import_legacy(self, path: str) -> None:
+        self._import_data(path, "máy cũ", import_legacy_database)
+
+    def _on_import_backup(self, path: str) -> None:
+        self._import_data(path, "bản sao lưu", import_backup)
+
+    def _import_data(self, path: str, label: str, importer) -> None:
+        if self._data_busy():
+            self.settings_page.set_data_feedback(
+                "Không thể nhập dữ liệu khi camera đang quét đăng ký hoặc đang chờ Auth API. "
+                "Vui lòng thử lại sau.",
+                False,
+            )
+            return
+        try:
+            stats = importer(self.db, path)
+        except Exception as exc:  # noqa: BLE001
+            self.settings_page.set_data_feedback(
+                f"Không nhập được dữ liệu từ {label}: {exc}", False
+            )
+            return
+        self._refresh_people_data()
+        self._refresh_log()
+        self.settings_page.set_data_feedback(
+            f"Đã nhập dữ liệu từ {label}: {stats.summary()}", True
+        )
 
     # ============================================================ XÓA DỮ LIỆU
     def _confirm(self, title: str, text: str, action_text: str) -> bool:
@@ -993,7 +1020,7 @@ class MainWindow(QMainWindow):
         box.exec()
         return box.clickedButton() is action_btn
 
-    def _on_delete_person(self, person_id: int) -> None:
+    def _on_delete_person(self, person_id: str) -> None:
         if self._state != _STATE_IDLE:
             return
         person = self._get_person(person_id)
@@ -1040,6 +1067,11 @@ class MainWindow(QMainWindow):
         for api_worker in list(self._api_workers):
             try:
                 api_worker.wait(400)
+            except Exception:  # noqa: BLE001
+                pass
+        if self._owns_db and hasattr(self.db, "close"):
+            try:
+                self.db.close()
             except Exception:  # noqa: BLE001
                 pass
         event.accept()

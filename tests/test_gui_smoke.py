@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 from tests._qt import ensure_app
 
+import mongomock
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QFont, QImage, QShortcut
@@ -18,7 +20,8 @@ from PySide6.QtWidgets import QDialog
 
 from app.api_client import VerifyResult
 from app.config import AppConfig
-from app.database import Database
+from app.backup import BACKUP_FORMAT
+from app.database import Database, DatabaseUnavailableError
 from app.ui.main_window import MainWindow
 from app.ui.theme import STYLESHEET
 from app.ui.widgets import Pill
@@ -89,7 +92,8 @@ class GuiSmokeTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        self.db = Database(self.tmp / "test.db")
+        self.mongo_client = mongomock.MongoClient()
+        self.db = Database("mongodb://localhost", "facegate_gui_test", client=self.mongo_client)
         self.cfg = AppConfig(recognition_window_sec=10.0).normalized()
         self.config_file = self.tmp / "config.json"
         self.window = MainWindow(
@@ -523,13 +527,32 @@ class GuiSmokeTests(unittest.TestCase):
         self._login()
         w._goto("settings")
         page = w.settings_page
-        self.assertEqual(Path(page.storage_edit.text()), self.tmp.absolute())
-        self.assertTrue(page.choose_dir_btn.isVisible())
-        self.assertTrue(page.open_dir_btn.isVisible())
-
-        # Không còn ô nhập URL / headers / timeout API thủ công.
-        for removed in ("url_edit", "headers_edit", "timeout_spin", "data_dir_label"):
+        # Không còn tùy chọn/ô nhập thư mục lưu dữ liệu cục bộ (SQLite).
+        for removed in (
+            "storage_edit",
+            "choose_dir_btn",
+            "open_dir_btn",
+            "data_dir_label",
+            "url_edit",
+            "headers_edit",
+            "timeout_spin",
+        ):
             self.assertFalse(hasattr(page, removed), removed)
+        self.assertEqual(page.mongodb_uri_edit.text(), "")
+        self.assertEqual(page.mongodb_db_edit.text(), "facegate")
+        self.assertEqual(page.backup_dir_edit.text(), "")
+        self.assertIn("Chưa cấu hình MongoDB Atlas", page.connection_status.text())
+        for widget in (
+            page.mongodb_uri_edit,
+            page.mongodb_db_edit,
+            page.test_connection_btn,
+            page.backup_dir_edit,
+            page.choose_backup_dir_btn,
+            page.backup_btn,
+            page.import_legacy_btn,
+            page.import_backup_btn,
+        ):
+            self.assertTrue(widget.isVisible(), widget)
         self.assertIn("GymManagement Auth API", page.api_info.text())
         self.assertIn("127.0.0.1:5088/api/verify", page.api_info.text())
         self.assertIn("5089–5098", page.api_info.text())
@@ -547,6 +570,7 @@ class GuiSmokeTests(unittest.TestCase):
         page.camera_spin.setValue(2)
         page.window_spin.setValue(15)
         page.threshold_spin.setValue(0.5)
+        page.backup_dir_edit.setText(str(self.tmp / "backups"))
         page.save_btn.click()
         self._flush()
         self.assertIn("Đã lưu cài đặt", page.feedback.text())
@@ -558,102 +582,270 @@ class GuiSmokeTests(unittest.TestCase):
                 "camera_index": 2,
                 "recognition_window_sec": 15.0,
                 "match_threshold": 0.5,
-                "storage_dir": "",
+                "mongodb_uri": "",
+                "mongodb_database": "facegate",
+                "backup_dir": str(self.tmp / "backups"),
             },
         )
-        for removed in ("api_url", "api_headers", "api_timeout_sec", "secondary_screen"):
+        for removed in (
+            "api_url",
+            "api_headers",
+            "api_timeout_sec",
+            "secondary_screen",
+            "storage_dir",
+        ):
             self.assertNotIn(removed, saved)
         self.assertEqual(w.config.camera_index, 2)
         self.assertEqual(w.config.recognition_window_sec, 15.0)
         self.assertEqual(w.config.match_threshold, 0.5)
+        self.assertEqual(w.config.backup_dir, str(self.tmp / "backups"))
         self.assertEqual(w.recognize_page._window_sec, 15.0)
+        # Chưa đổi thông tin MongoDB nên vẫn dùng CSDL đã tiêm ban đầu.
+        self.assertIs(w.db, self.db)
 
-    def test_settings_changes_biometric_storage_dir(self):
+    def test_settings_mongo_connection_save_test_and_failure(self):
         w = self.window
         self._login()
-        self._add_person("Nguyễn Văn An", "0912345678")
-        w._refresh_people_data()
         w._goto("settings")
         page = w.settings_page
 
-        # Chọn thư mục mới chưa có dữ liệu -> sao chép dữ liệu hiện tại sang.
-        new_dir = self.tmp / "face-data"
-        page.storage_edit.setText(str(new_dir))
-        page.save_btn.click()
+        # Chưa nhập URI -> kiểm tra kết nối báo lỗi, không gọi mạng.
+        page.test_connection_btn.click()
         self._flush()
-        self.assertIn("Đã lưu cài đặt", page.feedback.text())
-        self.assertIn("sao chép", page.feedback.text())
-        self.assertEqual(Path(w.db.path), (new_dir / "facegate.db").absolute())
-        self.assertEqual(Path(w.storage_dir), new_dir.absolute())
-        self.assertEqual(w.db.count_people(), 1)
-        self.assertEqual(w.db.person_by_phone("0912345678").full_name, "Nguyễn Văn An")
-        self.assertEqual(page.storage_edit.text(), str(new_dir.absolute()))
-        saved = json.loads(self.config_file.read_text(encoding="utf-8"))
-        self.assertEqual(saved["storage_dir"], str(new_dir.absolute()))
-        self.assertEqual(w.config.storage_dir, str(new_dir.absolute()))
-        # Bản cũ vẫn được giữ nguyên; dữ liệu mới ghi vào thư mục mới.
-        old_db = Database(self.tmp / "test.db")
-        self.assertEqual(old_db.count_people(), 1)
-        vec = np.zeros(128, dtype=np.float32)
-        vec[1] = 1.0
-        w.db.add_person("Trần Thị Bích", "0987654321", vec)
-        self.assertEqual(w.db.count_people(), 2)
-        self.assertEqual(old_db.count_people(), 1)
+        self.assertIn("Vui lòng nhập chuỗi kết nối", page.connection_status.text())
 
-        # Chọn thư mục đã có facegate.db -> dùng luôn dữ liệu có sẵn trong đó.
-        other = self.tmp / "existing-data"
-        other.mkdir()
-        other_db = Database(other / "facegate.db")
-        other_db.add_person("Lê Văn Cường", "0900000000", vec)
-        page.storage_edit.setText(str(other))
-        page.save_btn.click()
+        created: list[tuple[str, str]] = []
+
+        def fake_database(uri, database, **kwargs):
+            created.append((uri, database))
+            return Database(uri, database, client=mongomock.MongoClient())
+
+        with patch("app.ui.main_window.Database", side_effect=fake_database):
+            page.mongodb_uri_edit.setText("mongodb+srv://user:secret@cluster.example.net/")
+            page.mongodb_db_edit.setText("facegate_cloud")
+            page.test_connection_btn.click()
+            self._flush()
+            self.assertIn("Kết nối thành công", page.connection_status.text())
+            self.assertEqual(created[-1], ("mongodb+srv://user:secret@cluster.example.net/", "facegate_cloud"))
+
+            old_db = w.db
+            page.save_btn.click()
+            self._flush()
+            self.assertIn("Đã lưu cài đặt", page.feedback.text())
+            self.assertNotEqual(w.db, old_db)
+            self.assertEqual(w.db.database_name, "facegate_cloud")
+            self.assertTrue(w._owns_db)
+            self.assertIn("Kết nối MongoDB Atlas thành công", page.connection_status.text())
+            saved = json.loads(self.config_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["mongodb_uri"], "mongodb+srv://user:secret@cluster.example.net/")
+            self.assertEqual(saved["mongodb_database"], "facegate_cloud")
+
+        class BrokenDatabase:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def ping(self):
+                raise DatabaseUnavailableError("mất kết nối thử nghiệm")
+
+            def close(self):
+                pass
+
+        with patch("app.ui.main_window.Database", return_value=BrokenDatabase()):
+            page.mongodb_uri_edit.setText("mongodb+srv://user:secret@other.example.net/")
+            page.mongodb_db_edit.setText("other_cloud")
+            page.save_btn.click()
+            self._flush()
+            self.assertIn("Không kết nối được MongoDB Atlas", page.feedback.text())
+            self.assertIn("Kết nối thất bại", page.connection_status.text())
+            # Cấu hình cũ và CSDL cũ được giữ nguyên khi kết nối mới thất bại.
+            self.assertEqual(w.config.mongodb_database, "facegate_cloud")
+            self.assertEqual(w.db.database_name, "facegate_cloud")
+            saved = json.loads(self.config_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["mongodb_database"], "facegate_cloud")
+            self.assertEqual(saved["mongodb_uri"], "mongodb+srv://user:secret@cluster.example.net/")
+
+    def test_settings_backup_path_and_import_backup(self):
+        w = self.window
+        self._login()
+        person = self._add_person("Nguyễn Văn An", "0912345678")
+        w.db.add_event("register", "success", "Nguyễn Văn An", "0912345678", detail="Đăng ký")
+        w.db.add_event(
+            "recognize", "success", "Nguyễn Văn An", "0912345678",
+            confidence=0.91, api_status="success", api_detail="HTTP 200 · true",
+        )
+        w._refresh_people_data()
+        w._refresh_log()
+        w._goto("settings")
+        page = w.settings_page
+
+        backup_dir = self.tmp / "my-backups"
+        page.backup_dir_edit.setText(str(backup_dir))
+        page.backup_btn.click()
         self._flush()
-        self.assertIn("Đã lưu cài đặt", page.feedback.text())
-        self.assertIn("có sẵn", page.feedback.text())
-        self.assertEqual(Path(w.db.path), (other / "facegate.db").absolute())
-        self.assertEqual(w.db.count_people(), 1)
-        self.assertEqual(w.db.person_by_phone("0900000000").full_name, "Lê Văn Cường")
-        saved = json.loads(self.config_file.read_text(encoding="utf-8"))
-        self.assertEqual(saved["storage_dir"], str(other.absolute()))
+        self.assertIn("Đã sao lưu dữ liệu vào", page.data_feedback.text())
+        files = sorted(backup_dir.glob("facegate-backup-*.json"))
+        self.assertEqual(len(files), 1)
+        backup_file = files[0]
+        self.assertIn(str(backup_file), page.data_feedback.text())
+        payload = json.loads(backup_file.read_text(encoding="utf-8"))
+        self.assertEqual(payload["format"], BACKUP_FORMAT)
+        self.assertEqual(len(payload["people"]), 1)
+        self.assertEqual(len(payload["events"]), 2)
 
-        # Đường dẫn trỏ vào 1 file -> báo lỗi, không đổi CSDL / cấu hình.
-        blocker = self.tmp / "blocker.txt"
-        blocker.write_text("x", encoding="utf-8")
-        page.storage_edit.setText(str(blocker))
-        page.save_btn.click()
+        # Bấm sao lưu lần 2 ngay trong cùng giây không ghi đè tệp cũ.
+        page.backup_btn.click()
         self._flush()
-        self.assertIn("Không ghi được", page.feedback.text())
-        self.assertEqual(Path(w.db.path), (other / "facegate.db").absolute())
-        self.assertEqual(w.config.storage_dir, str(other.absolute()))
-        saved = json.loads(self.config_file.read_text(encoding="utf-8"))
-        self.assertEqual(saved["storage_dir"], str(other.absolute()))
+        files = sorted(backup_dir.glob("facegate-backup-*.json"))
+        self.assertEqual(len(files), 2)
 
-        # Trở lại thư mục mặc định (để trống ô đường dẫn) -> lưu storage_dir = "".
-        page.storage_edit.setText("")
-        page.save_btn.click()
-        self._flush()
-        self.assertIn("Đã lưu cài đặt", page.feedback.text())
-        self.assertEqual(Path(w.db.path), (self.tmp / "facegate.db").absolute())
-        self.assertEqual(Path(w.storage_dir), self.tmp.absolute())
-        saved = json.loads(self.config_file.read_text(encoding="utf-8"))
-        self.assertEqual(saved["storage_dir"], "")
-        # Máy mặc định trước đó chưa có facegate.db nên dữ liệu hiện tại được sao chép về.
-        self.assertEqual(w.db.person_by_phone("0900000000").full_name, "Lê Văn Cường")
-
-        # Khởi động lại với storage_dir trong config -> mở đúng CSDL ở thư mục đã chọn.
+        # Nhập bản sao lưu vào một CSDL Atlas khác (giả lập bằng mongomock).
+        fresh_db = Database("mongodb://localhost", "restored_gui", client=mongomock.MongoClient())
         w2 = MainWindow(
-            config=AppConfig(storage_dir=str(other)),
+            database=fresh_db,
+            config=self.cfg,
             config_file=self.tmp / "config2.json",
             data_directory=self.tmp,
+            start_camera=False,
         )
         try:
-            self.assertEqual(Path(w2.db.path), (other / "facegate.db").absolute())
-            self.assertEqual(w2.db.count_people(), 1)
-            self.assertEqual(w2.settings_page.storage_edit.text(), str(other.absolute()))
+            self.assertTrue(w2.login_admin("admin", "010605"))
+            w2._goto("settings")
+            w2._on_import_backup(str(backup_file))
+            self._flush()
+            self.assertIn("Đã nhập dữ liệu từ bản sao lưu", w2.settings_page.data_feedback.text())
+            self.assertIn("1 người dùng mới", w2.settings_page.data_feedback.text())
+            self.assertIn("2 sự kiện", w2.settings_page.data_feedback.text())
+            self.assertEqual(fresh_db.count_people(), 1)
+            loaded = fresh_db.person_by_phone("0912345678")
+            self.assertEqual(loaded.full_name, "Nguyễn Văn An")
+            np.testing.assert_allclose(loaded.embedding, person.embedding)
+            self.assertEqual(len(fresh_db.list_events()), 2)
+            self.assertEqual(len(fresh_db.list_api_events()), 1)
+            self.assertEqual(w2.db_count_label.text(), "1 người")
+            w2._goto("log")
+            self.assertEqual(w2.log_page.table.rowCount(), 2)
+
+            # Nhập lại bản sao lưu: bỏ qua bản ghi đã có, không nhân đôi.
+            w2._on_import_backup(str(backup_file))
+            self._flush()
+            self.assertIn("bỏ qua 1 người đã có", w2.settings_page.data_feedback.text())
+            self.assertIn("bỏ qua 2 sự kiện đã có", w2.settings_page.data_feedback.text())
+            self.assertEqual(fresh_db.count_people(), 1)
+            self.assertEqual(len(fresh_db.list_events()), 2)
+
+            w2._on_import_backup(str(self.tmp / "missing.json"))
+            self.assertIn("Không nhập được dữ liệu", w2.settings_page.data_feedback.text())
         finally:
             w2.close()
             w2.deleteLater()
             self._flush()
+
+    def test_settings_import_legacy_facegate_db(self):
+        w = self.window
+        self._login()
+        legacy = self.tmp / "old-machine" / "facegate.db"
+        legacy.parent.mkdir()
+        vec = np.ones(128, dtype=np.float32) / np.sqrt(128)
+        conn = sqlite3.connect(str(legacy))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE people (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    full_name TEXT NOT NULL,
+                    phone TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL,
+                    embedding BLOB NOT NULL,
+                    embedding_dim INTEGER NOT NULL
+                );
+                CREATE TABLE events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    full_name TEXT,
+                    phone TEXT,
+                    confidence REAL,
+                    api_status TEXT,
+                    api_detail TEXT,
+                    detail TEXT
+                );
+                """
+            )
+            conn.execute(
+                "INSERT INTO people (full_name, phone, created_at, embedding, embedding_dim) VALUES (?, ?, ?, ?, ?)",
+                ("Lê Văn Cường", "0900000000", "2025-02-01T07:00:00+07:00", vec.astype("<f4").tobytes(), 128),
+            )
+            conn.execute(
+                "INSERT INTO events (created_at, action, result, full_name, phone, confidence, api_status, api_detail, detail) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "2025-02-01T07:05:00+07:00", "recognize", "success", "Lê Văn Cường",
+                    "0900000000", 0.88, "success", "HTTP 200 · true", "Xác thực thành công",
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        w._goto("settings")
+        page = w.settings_page
+        w._on_import_legacy(str(legacy))
+        self._flush()
+        self.assertIn("Đã nhập dữ liệu từ máy cũ", page.data_feedback.text())
+        self.assertIn("1 người dùng mới", page.data_feedback.text())
+        self.assertEqual(w.db.count_people(), 1)
+        imported = w.db.person_by_phone("0900000000")
+        self.assertEqual(imported.full_name, "Lê Văn Cường")
+        self.assertEqual(imported.created_at, "2025-02-01T07:00:00+07:00")
+        np.testing.assert_allclose(imported.embedding, vec, rtol=1e-6, atol=1e-6)
+        self.assertEqual(len(w.db.list_events()), 1)
+        self.assertEqual(w.db.list_api_events()[0].api_detail, "HTTP 200 · true")
+        self.assertEqual(w.db_count_label.text(), "1 người")
+        w._goto("log")
+        self.assertEqual(w.log_page.table.rowCount(), 1)
+
+        # Nhập lại file cũ không tạo bản ghi trùng.
+        w._on_import_legacy(str(legacy))
+        self._flush()
+        self.assertIn("bỏ qua 1 người đã có", page.data_feedback.text())
+        self.assertEqual(w.db.count_people(), 1)
+        self.assertEqual(len(w.db.list_events()), 1)
+
+        junk = self.tmp / "junk.txt"
+        junk.write_text("junk", encoding="utf-8")
+        w._on_import_legacy(str(junk))
+        self.assertIn("Không nhập được dữ liệu", page.data_feedback.text())
+
+    def test_settings_backup_defaults_to_data_dir_and_cancel_on_busy(self):
+        w = self.window
+        self._login()
+        w._goto("settings")
+        page = w.settings_page
+        # Không chọn thư mục -> lưu vào thư mục dữ liệu đã cấu hình (data_directory).
+        page.backup_dir_edit.setText("")
+        page.backup_btn.click()
+        self._flush()
+        self.assertIn("Đã sao lưu dữ liệu vào", page.data_feedback.text())
+        self.assertEqual(len(list(self.tmp.glob("facegate-backup-*.json"))), 1)
+
+        # Đường dẫn tương đối được tính từ thư mục dữ liệu FaceGate.
+        page.backup_dir_edit.setText("relative-backups")
+        page.backup_btn.click()
+        self._flush()
+        self.assertIn("Đã sao lưu dữ liệu vào", page.data_feedback.text())
+        self.assertEqual(
+            len(list((self.tmp / "relative-backups").glob("facegate-backup-*.json"))), 1
+        )
+
+        # Đang quét đăng ký -> chặn sao lưu/nhập dữ liệu.
+        w._state = "registering"
+        page.backup_btn.click()
+        self._flush()
+        self.assertIn("Không thể sao lưu", page.data_feedback.text())
+        w._on_import_legacy(str(self.tmp / "anything.db"))
+        self.assertIn("Không thể nhập dữ liệu", page.data_feedback.text())
+        w._state = "idle"
 
     def test_settings_api_call_log_lists_only_actual_api_calls(self):
         w = self.window
