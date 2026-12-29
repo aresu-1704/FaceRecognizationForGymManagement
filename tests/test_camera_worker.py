@@ -219,6 +219,8 @@ class CameraWorkerTests(unittest.TestCase):
             "statuses": [],
             "frames": 0,
             "camera_ready": 0,
+            "scanning_started": 0,
+            "scanning_stopped": 0,
         }
         worker._open_capture = lambda index: capture  # noqa: SLF001
         loop = QEventLoop()
@@ -229,6 +231,12 @@ class CameraWorkerTests(unittest.TestCase):
                 loop.quit()
 
         worker.frame_ready.connect(lambda _image: (out.__setitem__("frames", out["frames"] + 1), check_done()))
+        worker.scanning_started.connect(
+            lambda: (out.__setitem__("scanning_started", out["scanning_started"] + 1), check_done())
+        )
+        worker.scanning_stopped.connect(
+            lambda: (out.__setitem__("scanning_stopped", out["scanning_stopped"] + 1), check_done())
+        )
         worker.registered.connect(lambda emb: (out["registered"].append(emb), check_done()))
         worker.recognized.connect(
             lambda person, score, reason: (
@@ -251,6 +259,7 @@ class CameraWorkerTests(unittest.TestCase):
         loop.exec()
         safety.stop()
         was_running = worker.isRunning()
+        out["mode_at_stop"] = worker._snapshot()[0]  # noqa: SLF001
         worker.request_stop()
         worker.wait(4000)
         deadline = time.monotonic() + 0.5
@@ -284,6 +293,117 @@ class CameraWorkerTests(unittest.TestCase):
         self.assertEqual(result["failed"], [])
         self.assertGreaterEqual(result["frames"], 5)
         self.assertTrue(result["released"])
+
+    def test_live_auto_monitor_does_not_run_face_detection_while_still(self):
+        capture = FakeCapture([self.images["lena"]])
+        worker = LiveCameraWorker()
+        worker.start_auto_recognition([], 0.363, 5.0)
+        with patch.object(
+            FaceEngine,
+            "detect",
+            side_effect=AssertionError("Không được detect khi chưa có chuyển động"),
+        ):
+            result = self._run_live(worker, capture, lambda out: out["frames"] >= 5, timeout=5.0)
+        self.assertEqual(result["failed"], [])
+        self.assertGreaterEqual(result["frames"], 5)
+        self.assertEqual(result["scanning_started"], 0)
+        self.assertTrue(result["released"])
+
+    def test_live_auto_motion_without_face_stops_quickly_and_does_not_report(self):
+        import numpy as np
+
+        white = np.full_like(self.images["blank"], 255)
+        # Chuyển động (đổi sáng) nhưng không có khuôn mặt: phải dừng nhanh,
+        # không gọi recognized/ghi log và trở lại giám sát chế độ tự động.
+        pattern = [self.images["blank"], self.images["blank"], white]
+        worker = LiveCameraWorker(known_people=[], window_sec=5.0)
+        worker.start_auto_recognition([], 0.363, 5.0)
+        result = self._run_live(
+            worker,
+            FakeCapture(pattern),
+            lambda out: out["scanning_stopped"] >= 1,
+            timeout=6.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(result["scanning_started"], 1)
+        self.assertEqual(result["scanning_stopped"], 1)
+        self.assertEqual(result["recognized"], [])
+        self.assertEqual(result["mode_at_stop"], "auto")
+        self.assertTrue(result["was_running"])
+        self.assertTrue(result["released"])
+
+    def test_live_auto_recognize_triggers_on_motion_and_returns_to_auto(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        pattern = [
+            self.images["blank"],
+            self.images["blank"],
+            self.images["lena"],
+            self.images["lena"],
+            self.images["lena"],
+        ]
+        worker = LiveCameraWorker(known_people=known, window_sec=5.0, match_threshold=0.363)
+        worker.start_auto_recognition(known, 0.363, 5.0)
+        result = self._run_live(
+            worker,
+            FakeCapture(pattern),
+            lambda out: len(out["recognized"]) >= 1,
+            timeout=6.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(result["scanning_started"], 1)
+        self.assertEqual(len(result["recognized"]), 1)
+        person, score, reason = result["recognized"][0]
+        self.assertIsNotNone(person)
+        self.assertEqual(person.id, 7)
+        self.assertEqual(reason, "matched")
+        self.assertGreaterEqual(score, 0.363)
+        self.assertEqual(result["mode_at_stop"], "auto")
+        self.assertTrue(result["was_running"])
+        self.assertTrue(result["released"])
+
+    def test_live_auto_recognize_prefers_largest_face_after_motion(self):
+        import cv2
+
+        frame = cv2.resize(self.images["group"], None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        lena = Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())
+        messi = Person(8, "Lionel Messi", "0987654321", "2026-01-01T00:00:00+07:00", self._messi_emb())
+        pattern = [self.images["blank"], self.images["blank"], frame, frame, frame]
+        worker = LiveCameraWorker(known_people=[lena, messi], window_sec=5.0)
+        worker.start_auto_recognition([lena, messi], 0.363, 5.0)
+        result = self._run_live(
+            worker,
+            FakeCapture(pattern),
+            lambda out: len(out["recognized"]) >= 1,
+            timeout=6.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(result["scanning_started"], 1)
+        self.assertEqual(len(result["recognized"]), 1)
+        person, _score, reason = result["recognized"][0]
+        self.assertEqual(reason, "matched")
+        self.assertIsNotNone(person)
+        self.assertEqual(person.id, 7)
+        self.assertTrue(result["was_running"])
+
+    def test_live_auto_same_person_standing_still_is_not_reported_repeatedly(self):
+        known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]
+        # Giữ nguyên khung hình có người sau khi đã nhận diện, kể cả sau thời gian cooldown.
+        pattern = [self.images["blank"], self.images["blank"]] + [self.images["lena"]] * 80
+        worker = LiveCameraWorker(known_people=known, window_sec=5.0)
+        worker.start_auto_recognition(known, 0.363, 5.0)
+        result = self._run_live(
+            worker,
+            FakeCapture(pattern),
+            lambda out: len(out["recognized"]) >= 1 and out["frames"] >= 15,
+            timeout=10.0,
+        )
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(result["scanning_started"], 1)
+        self.assertEqual(result["scanning_stopped"], 0)
+        self.assertEqual(len(result["recognized"]), 1)
+        self.assertEqual(result["recognized"][0][2], "matched")
+        self.assertEqual(result["mode_at_stop"], "auto")
+        self.assertTrue(result["was_running"])
 
     def test_live_recognize_session_ends_after_result_and_next_trigger_recognizes_again(self):
         known = [Person(7, "Nguyễn Văn An", "0912345678", "2026-01-01T00:00:00+07:00", self._lena_emb())]

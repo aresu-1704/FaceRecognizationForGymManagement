@@ -125,7 +125,7 @@ class MainWindow(QMainWindow):
         self._esc = QShortcut(QKeySequence("Escape"), self)
         self._esc.activated.connect(self._cancel_active)
 
-        # F9 = bắt đầu một phiên nhận diện (chỉ lúc này mới chạy detect khuôn mặt).
+        # F9 = quét thủ công ngay lập tức (bình thường ứng dụng tự đánh thức theo chuyển động).
         self._f9 = QShortcut(QKeySequence("F9"), self)
         self._f9.activated.connect(self.trigger_recognition)
 
@@ -465,6 +465,8 @@ class MainWindow(QMainWindow):
         )
         worker.frame_ready.connect(self._on_frame)
         worker.status_changed.connect(self._on_status)
+        worker.scanning_started.connect(self._on_scanning_started)
+        worker.scanning_stopped.connect(self._on_scanning_stopped)
         worker.registered.connect(self._on_registered)
         worker.recognized.connect(self._on_recognized)
         worker.failed.connect(self._on_failed)
@@ -489,15 +491,22 @@ class MainWindow(QMainWindow):
     def _sync_worker_mode(self) -> None:
         """Đồng bộ chế độ camera theo trang hiện tại.
 
-        Ở trang Nhận diện, camera chỉ ở chế độ xem trước (không detect) cho tới
-        khi người dùng nhấn F9.
+        Ở trang Nhận diện, camera giám sát chuyển động ở ảnh nhỏ, tần suất thấp;
+        chỉ detect khuôn mặt khi có người đi vào khung hình (hoặc khi nhấn F9).
         """
         worker = self._camera_worker
         if worker is None or self._state == _STATE_REGISTERING:
             return
         if self._current_key == "recognize":
+            try:
+                people = self.db.list_people()
+            except Exception:  # noqa: BLE001
+                people = list(getattr(self, "_people_cache", []))
+            cfg = self.config
             self._recognizing = False
-            worker.show_preview()
+            worker.start_auto_recognition(
+                people, cfg.match_threshold, cfg.recognition_window_sec
+            )
             self.recognize_page.set_idle()
         elif self._current_key == "register":
             self._recognizing = False
@@ -520,6 +529,20 @@ class MainWindow(QMainWindow):
             self.recognize_page.set_status(text)
         elif self._current_key == "register" and self._state == _STATE_REGISTERING:
             self.register_page.set_status(text)
+
+    def _on_scanning_started(self) -> None:
+        """Worker tự chuyển sang quét do phát hiện chuyển động."""
+        if self._current_key != "recognize" or self._state == _STATE_REGISTERING:
+            return
+        self._recognizing = True
+        self.recognize_page.set_running()
+
+    def _on_scanning_stopped(self) -> None:
+        """Worker dừng quét tự động vì chuyển động không có khuôn mặt."""
+        if self._current_key != "recognize" or self._state == _STATE_REGISTERING:
+            return
+        self._recognizing = False
+        self.recognize_page.set_idle()
 
     def _on_camera_ready(self) -> None:
         self._set_camera_indicator("on")
@@ -547,11 +570,10 @@ class MainWindow(QMainWindow):
 
     # =============================================================== NHẬN DIỆN
     def trigger_recognition(self) -> None:
-        """Bắt đầu một phiên nhận diện mới (phím F9).
+        """Kích hoạt thủ công một phiên nhận diện (phím F9 / tín hiệu vật lý).
 
-        Camera vẫn luôn mở; chỉ khi gọi hàm này (hoặc nhấn F9) ứng dụng mới chạy
-        phát hiện khuôn mặt cho tới khi có kết quả / hết thời gian chờ, sau đó
-        tự trở về xem trước để tiết kiệm CPU.
+        Bình thường ứng dụng tự nhận diện khi phát hiện chuyển động; F9 dùng để
+        quét ngay lập tức. Sau khi có kết quả, camera trở lại chế độ giám sát nhẹ.
         """
         if self._state == _STATE_REGISTERING:
             return

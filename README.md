@@ -4,14 +4,15 @@
 **YuNet** (phát hiện khuôn mặt) + **SFace** (so khớp khuôn mặt) của OpenCV, giao diện
 tiếng Việt viết bằng PySide6, dữ liệu lưu trong SQLite.
 
-- **Camera luôn bật, chỉ nhận diện khi nhấn `F9`**: ngay khi mở ứng dụng, camera hoạt động liên tục
-  trên màn hình chính ở chế độ xem trước (không chạy phát hiện khuôn mặt để tiết kiệm CPU). Nhấn
-  `F9` để bắt đầu một phiên nhận diện: ứng dụng đối chiếu khuôn mặt (ưu tiên khuôn mặt lớn nhất /
-  gần camera nhất nếu có nhiều người) với CSDL cục bộ; nếu khớp thì gọi **Auth API cùng máy**
+- **Camera luôn bật, tự nhận diện khi có người (bản `v1.0.4-beta`)**: ngay khi mở ứng dụng, camera
+  hoạt động liên tục trên màn hình chính ở chế độ giám sát nhẹ: chỉ đọc ảnh nhỏ khoảng 2–4 frame/giây
+  để phát hiện chuyển động, **không chạy phát hiện khuôn mặt** khi chưa có người. Khi có người đi vào
+  khung hình, ứng dụng tự bắt đầu một phiên nhận diện: đối chiếu khuôn mặt (ưu tiên khuôn mặt lớn nhất
+  / gần camera nhất nếu có nhiều người) với CSDL cục bộ; nếu khớp thì gọi **Auth API cùng máy**
   (`POST http://127.0.0.1:5088/api/verify`, tự dò cổng `5088–5098`) và hiển thị kết quả xác thực.
   Không khớp / lỗi camera / CSDL trống → báo *Xác thực thất bại* hoặc *Người dùng không tồn tại* và
-  **không** gọi Auth API. Sau khi có kết quả (hoặc hết thời gian chờ), ứng dụng tự về xem trước,
-  camera vẫn mở và chờ lần nhấn `F9` tiếp theo.
+  **không** gọi Auth API. Sau khi có kết quả (hoặc hết thời gian chờ), ứng dụng tự trở về giám sát
+  nhẹ; camera vẫn mở. Vẫn có thể nhấn `F9` để quét thủ công ngay lập tức.
 - **Thêm người mới**: camera đã mở sẵn ở chế độ xem trước. Nhập họ tên + số điện thoại rồi bấm
   **Bắt đầu quét khuôn mặt** → quét khuôn mặt **một lần** → lưu vào CSDL cục bộ → trở về xem
   trước, camera **không tắt**.
@@ -37,7 +38,7 @@ tiếng Việt viết bằng PySide6, dữ liệu lưu trong SQLite.
 
 | Trang | Chức năng |
 |---|---|
-| **Nhận diện** | **Camera ở phía trên** (chiếm toàn bộ chiều ngang); phía dưới là thẻ **KẾT QUẢ** (pill kết quả, avatar, họ tên/SĐT/độ khớp hoặc mô tả lỗi). Camera **luôn mở liên tục** nhưng chỉ chạy detect khi nhấn **`F9`** (mỗi lần `F9` là một phiên nhận diện; xong tự về xem trước). Nếu có nhiều khuôn mặt, ứng dụng xét khuôn mặt **lớn nhất (gần camera nhất)**. Khi khuôn mặt khớp 2 frame liên tiếp, ứng dụng gọi Auth API cùng máy `POST /api/verify` với `{name, phone_number}`. Auth API trả `true` → **Xác thực thành công** (pill *Xác thực thành công*, hiện họ tên, SĐT, độ khớp); trả `false` → **Xác thực thất bại** (pill *Không hợp lệ*); lỗi kết nối / HTTP / phản hồi sai → **Không xác thực được** kèm chi tiết (pill *Lỗi*). Không khớp dữ liệu sinh trắc hoặc CSDL trống → **Người dùng không tồn tại** (pill *Không tồn tại*); lỗi camera → **Xác thực thất bại** – *Vui lòng thử lại.* (pill *Thất bại*); tất cả đều **không** gọi Auth API. |
+| **Nhận diện** | **Camera ở phía trên** (chiếm toàn bộ chiều ngang); phía dưới là thẻ **KẾT QUẢ** (pill kết quả, avatar, họ tên/SĐT/độ khớp hoặc mô tả lỗi). Camera **luôn mở liên tục** ở chế độ giám sát chuyển động nhẹ (không detect khi rảnh); khi có người đi vào khung hình, ứng dụng **tự động** chạy một phiên nhận diện (hoặc nhấn **`F9`** để quét ngay). Nếu có nhiều khuôn mặt, ứng dụng xét khuôn mặt **lớn nhất (gần camera nhất)**. Khi khuôn mặt khớp 2 frame liên tiếp, ứng dụng gọi Auth API cùng máy `POST /api/verify` với `{name, phone_number}`. Auth API trả `true` → **Xác thực thành công** (pill *Xác thực thành công*, hiện họ tên, SĐT, độ khớp); trả `false` → **Xác thực thất bại** (pill *Không hợp lệ*); lỗi kết nối / HTTP / phản hồi sai → **Không xác thực được** kèm chi tiết (pill *Lỗi*). Không khớp dữ liệu sinh trắc hoặc CSDL trống → **Người dùng không tồn tại** (pill *Không tồn tại*); lỗi camera → **Xác thực thất bại** – *Vui lòng thử lại.* (pill *Thất bại*); tất cả đều **không** gọi Auth API. |
 | **Thêm người** | Camera xem trước đã mở sẵn. Nhập họ tên + SĐT → bấm **Bắt đầu quét khuôn mặt** → quét khuôn mặt lớn nhất (rộng ≥ 120 px, ổn định 6 frame) → lưu hồ sơ → trở về xem trước, camera vẫn bật. Có kiểm tra dữ liệu nhập, chặn trùng số điện thoại, cho hủy giữa chừng (`Hủy quét` / `Esc`) mà không tắt camera. |
 | **Danh sách** *(chỉ admin)* | **Ẩn khỏi sidebar khi chưa đăng nhập** (nếu gọi thẳng vẫn yêu cầu đăng nhập quản trị). Xem/tìm kiếm người dùng (không phân biệt hoa thường & dấu tiếng Việt), xóa người dùng (có xác nhận). |
 | **Nhật ký** | Lịch sử đăng ký & nhận diện (tối đa 200 sự kiện gần nhất): thời gian, hoạt động, kết quả, họ tên, SĐT, độ khớp, trạng thái gọi Auth API (*Hợp lệ* / *Không hợp lệ* / *Lỗi API* / *Đang gọi…*; `—` nếu không gọi API). Có thể xóa nhật ký. |
@@ -68,7 +69,7 @@ FaceRecognization/
 │   ├── config.py                  # AppConfig (camera, thời gian chờ khuôn mặt lạ, ngưỡng khớp, storage_dir), đọc/ghi config.json
 │   ├── database.py                # SQLite: bảng people, events (kèm trạng thái gọi Auth API) + copy_database
 │   ├── face_engine.py             # Bọc OpenCV FaceDetectorYN (YuNet) + FaceRecognizerSF (SFace)
-│   ├── camera_worker.py           # QThread camera liên tục: xem trước / nhận diện khi nhấn F9 / quét đăng ký
+│   ├── camera_worker.py           # QThread camera liên tục: giám sát chuyển động / tự nhận diện / F9 / quét đăng ký
 │   ├── api_client.py              # Auth API cùng máy: tự dò cổng 5088–5098, POST /api/verify (QThread)
 │   ├── assets.py                  # Nạp icon/logo
 │   ├── utils.py / validation.py   # Tiện ích, chuẩn hoá & kiểm tra họ tên/SĐT
@@ -256,9 +257,10 @@ Không có cấu hình URL/header/timeout trong ứng dụng hay in `config.json
 - `no_match` / `empty_database` báo **Người dùng không tồn tại** (pill *Không tồn tại*);
   `camera_error` báo **Xác thực thất bại** kèm lý do và **Vui lòng thử lại.** (pill *Thất bại*),
   đồng thời ghi Nhật ký không gọi API.
-- Khi không có ai trước camera, ứng dụng chỉ hiển thị trạng thái chờ và **không** ghi thêm sự kiện
-  lỗi liên tục. Mỗi lần nhấn `F9` là một phiên nhận diện độc lập; sau khi có kết quả hoặc hết thời
-  gian chờ, ứng dụng về xem trước và chỉ nhận diện/ghi log tiếp khi nhấn `F9` lần nữa.
+- Khi không có ai trước camera, ứng dụng chỉ giám sát chuyển động nhẹ và **không** ghi thêm sự kiện
+  lỗi liên tục. Mỗi đợt chuyển động tạo một phiên nhận diện độc lập; sau khi có kết quả hoặc hết thời
+  gian chờ, ứng dụng trở về giám sát nhẹ (có cooldown ngắn để tránh quét lặp khi cùng người còn đứng
+  trước camera). Có thể nhấn `F9` bất cứ lúc nào để quét thủ công.
 
 ### Nhật ký gọi API (chỉ admin)
 
@@ -271,18 +273,24 @@ Trang **Nhận diện** không có ô API hay nút *Xem nhật ký gọi API*.
 
 ---
 
-## 6. Camera liên tục & phím F9
+## 6. Camera liên tục & tự đánh thức theo chuyển động (bản beta)
 
 Camera được mở **một lần duy nhất** ngay khi ứng dụng khởi động và giữ mở liên tục cho tới khi đóng
 ứng dụng (hoặc đổi chỉ số camera trong Cài đặt):
 
-- Ở trang **Nhận diện**: camera chỉ ở chế độ xem trước, **không chạy detect khuôn mặt** để tránh áp
-  lực CPU. Nhấn **`F9`** để bắt đầu một phiên nhận diện (hoặc gọi `trigger_recognition()` từ tín
-  hiệu vật lý). Khi có kết quả khớp / không khớp / hết thời gian chờ, ứng dụng tự trở về xem trước;
-  muốn nhận diện người tiếp theo (kể cả cùng một người) chỉ cần nhấn `F9` lần nữa.
-- Ở trang **Thêm người**: camera chuyển sang chế độ xem trước. Ứng dụng **chỉ quét đăng ký khi
-  người dùng bấm Bắt đầu quét khuôn mặt**. Sau khi lưu hoặc hủy, camera trở lại xem trước và vẫn bật.
-- Ở các trang khác: camera tiếp tục chạy ở chế độ xem trước (chỉ phát khung hình, không nhận diện/ghi log).
+- Ở trang **Nhận diện**: camera chạy ở chế độ giám sát nhẹ, chỉ đọc ảnh thu nhỏ khoảng **3 frame/giây**
+  (không chạy YuNet/SFace, không gửi ảnh 30 fps lên CPU/giao diện). Khi phát hiện chuyển động, ứng dụng
+  tự chuyển sang một phiên nhận diện **~8 frame/giây** ở độ phân giải 640×480; xong kết quả hoặc hết
+  thời gian chờ sẽ tự trở về giám sát nhẹ (cooldown ngắn để tránh lặp cùng người). Nếu chuyển động do
+  bóng/ánh sáng mà sau ~1,5 giây không thấy khuôn mặt, ứng dụng tự dừng quét nhanh và không ghi log.
+  Có thể nhấn **`F9`** hoặc gọi `trigger_recognition()` để quét thủ công ngay lập tức.
+- Ở trang **Thêm người**: camera chuyển sang chế độ xem trước thưa (~10 fps). Ứng dụng **chỉ quét
+  đăng ký khi người dùng bấm Bắt đầu quét khuôn mặt**. Sau khi lưu hoặc hủy, camera trở lại xem trước
+  và vẫn bật.
+- Ở các trang khác: camera tiếp tục chạy ở chế độ xem trước thưa (chỉ phát khung hình, không nhận
+  diện/ghi log).
+- Camera được yêu cầu mở ở **640×480 @ 15 fps**, ảnh gửi giao diện tối đa 640 px, OpenCV giới hạn còn
+  2 luồng để giảm tải CPU trên máy i5 thế hệ 4.
 - Nếu camera bị ngắt kết nối, luồng camera báo lỗi một lần và tự thử mở lại; khi có lại, giao diện tự
   cập nhật trạng thái *Camera đang hoạt động*.
 
@@ -306,22 +314,23 @@ kích hoạt phiên nhận diện giống như phím `F9`.
 - **Đăng ký**:
   - Nếu khung hình có **nhiều khuôn mặt cùng lúc**, ứng dụng chỉ quét **khuôn mặt lớn nhất (gần camera
     nhất)** và bỏ qua các khuôn mặt nhỏ phía sau; không có mặt → nhắc đưa mặt vào giữa.
-  - Khuôn mặt phải rộng **≥ 120 px** (góc mặt trong ảnh camera 1280×720) để đủ chất lượng.
-  - Cần **6 frame liên tiếp ổn định** (khoảng 0.3 giây) mới chốt và lưu.
+  - Khuôn mặt phải rộng **≥ 120 px** (góc mặt trong ảnh camera 640×480) để đủ chất lượng.
+  - Cần **6 frame liên tiếp ổn định** mới chốt và lưu.
   - Chỉ bắt đầu quét khi bấm **Bắt đầu quét khuôn mặt**; camera xem trước đã mở sẵn từ trước.
-- **Nhận diện khi nhấn F9**:
-  - Camera chỉ chạy phát hiện khuôn mặt trong phiên nhận diện được kích hoạt bằng `F9`; ở chế độ
-    xem trước, ứng dụng không gọi detect khuôn mặt. Cần **2 frame liên tiếp** cùng khớp 1 người để
-    xác nhận và gọi Auth API.
+- **Nhận diện tự động theo chuyển động (và F9 thủ công)**:
+  - Ở chế độ giám sát, ứng dụng chỉ so sánh ảnh thu nhỏ 160×120 giữa các frame cách nhau ~0.33 giây;
+    không gọi detect khuôn mặt. Khi phát hiện chuyển động, ứng dụng mới chạy YuNet/SFace. Nếu sau
+    ~1,5 giây vẫn không có khuôn mặt (bóng/ánh sáng gây nhiễu), phiên tự dừng và không ghi log lỗi.
+  - Cần **2 frame liên tiếp** cùng khớp 1 người để xác nhận và gọi Auth API.
   - Nếu khung hình có **nhiều khuôn mặt cùng lúc**, ứng dụng chỉ xét **khuôn mặt lớn nhất (gần camera
     nhất)** và bỏ qua các khuôn mặt nhỏ phía sau để tránh nhận diện nhầm người ở xa.
   - Sau khi có kết quả (khớp / không khớp / CSDL trống) hoặc hết thời gian chờ, phiên nhận diện kết
-    thúc và camera trở về xem trước. Nhấn `F9` lần nữa để tiếp tục nhận diện.
+    thúc và camera trở về giám sát nhẹ; có cooldown ngắn trước khi nhận chuyển động tiếp theo.
   - Khuôn mặt lạ hoặc không có khuôn mặt trong suốt `recognition_window_sec` giây (mặc định **10
     giây**, đặt trong Cài đặt với nhãn **Thời gian chờ khuôn mặt lạ**) sẽ báo **Người dùng không tồn
     tại** (không khớp) hoặc **Xác thực thất bại** (không có khuôn mặt) và không gọi Auth API.
-  - CSDL trống: khi `F9` và có khuôn mặt, ứng dụng báo **Người dùng không tồn tại** và không gọi
-    Auth API.
+  - CSDL trống: khi có chuyển động / nhấn `F9` và có khuôn mặt, ứng dụng báo **Người dùng không tồn
+    tại** và không gọi Auth API.
 - **Cài đặt được trong tab Cài đặt** *(chỉ admin)*: chỉ số camera (0–10), thời gian chờ khuôn mặt lạ
   (3–60 s), ngưỡng khớp (0.10–0.95), thư mục lưu dữ liệu sinh trắc. Giá trị mặc định nằm trong
   `app/config.py`. Auth API cùng máy được tự dò cổng, không có tham số cấu hình URL/header/timeout.
@@ -389,7 +398,7 @@ Vào **Cài đặt → DỮ LIỆU SINH TRẮC → THƯ MỤC LƯU DỮ LIỆU S
 | Báo **“Không xác thực được”** | Ứng dụng không dò thấy GymManagement Auth API hoặc API trả lỗi. Kiểm tra ứng dụng Auth API đã chạy và đang nghe trong `127.0.0.1:5088–5098`; thử mở `http://127.0.0.1:5088/api/health` (hoặc cổng tương ứng) phải trả `{"status":"ok","service":"GymManagement Auth API",...}`. Xem chi tiết lỗi ở thẻ **KẾT QUẢ** trên trang **Nhận diện**, pill API ở trang **Nhật ký** hoặc **Cài đặt → Nhật ký gọi API** (cột Chi tiết). |
 | Báo **“Xác thực thất bại”** (pill *Không hợp lệ*) | Khuôn mặt đã khớp dữ liệu cục bộ nhưng Auth API trả về `false`. Kiểm tra họ tên/SĐT của học viên và trạng thái gói đăng ký trong CSDL của Auth API. |
 | Nhận diện hay báo **“Người dùng không tồn tại”** | Khuôn mặt không có trong dữ liệu sinh trắc cục bộ (hoặc chưa có người nào được đăng ký). Đăng ký người dùng mới, hoặc đăng ký lại ở nơi đủ sáng, mặt nhìn thẳng; có thể giảm nhẹ ngưỡng khớp hoặc tăng thời gian chờ khuôn mặt lạ trong Cài đặt (không nên giảm ngưỡng quá thấp để tránh nhầm người). |
-| Camera đang mở nhưng không nhận diện | Ứng dụng chỉ detect khi nhấn **`F9`** ở trang **Nhận diện** (trang **Thêm người** chỉ xem trước cho tới khi bấm **Bắt đầu quét khuôn mặt**). Kiểm tra khuôn mặt nằm trong khung hình và CSDL đã có người được đăng ký. |
+| Camera đang mở nhưng không nhận diện | Ở trang **Nhận diện**, ứng dụng chỉ detect khi phát hiện chuyển động hoặc khi nhấn **`F9`** (trang **Thêm người** chỉ xem trước cho tới khi bấm **Bắt đầu quét khuôn mặt**). Kiểm tra khuôn mặt nằm trong khung hình, có chuyển động nhẹ và CSDL đã có người được đăng ký. |
 | Không thấy **Danh sách** / **Cài đặt** trên sidebar | Hai mục này bị ẩn khi chưa đăng nhập. Bấm **Đăng nhập quản trị** ở thẻ **QUẢN TRỊ** cuối sidebar và nhập `admin` / `010605`; sau khi đăng nhập hai mục sẽ hiện ra. Nếu đang ở trong trang quản trị mà bấm **Đăng xuất**, ứng dụng quay về **Nhận diện** và ẩn lại hai mục. |
 | Shortcut ngoài Desktop bị mất/trắng icon | Chạy lại `install_windows.bat` (hoặc `powershell -ExecutionPolicy Bypass -File tools\create_windows_shortcut.ps1 -ExePath "<đường dẫn>\FaceGate.exe"`) để tạo lại shortcut có `IconLocation = "<exe>,0"`. Không copy `FaceGate.exe` ra chỗ khác mà giữ shortcut cũ trỏ tới đường dẫn cũ; nếu đã di chuyển file, tạo shortcut mới trỏ tới vị trí mới. Trên Windows, có thể xóa cache icon Explorer (`ie4uinit.exe -show`) nếu icon cũ còn lưu. |
 | Đăng ký báo “Khuôn mặt quá nhỏ” | Đưa mặt lại gần camera hơn (bề rộng mặt ≥ 120 px); nếu có nhiều người, ứng dụng ưu tiên khuôn mặt lớn nhất (gần camera nhất). |

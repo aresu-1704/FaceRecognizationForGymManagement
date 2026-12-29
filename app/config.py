@@ -33,9 +33,24 @@ DETECT_TOP_K = 5000
 REGISTER_MIN_FACE_WIDTH = 120     # Khuôn mặt phải rộng tối thiểu (px) mới cho đăng ký
 REGISTER_STABLE_FRAMES = 6        # Số frame liên tiếp ổn định mới chốt đăng ký
 RECOGNITION_CONFIRM_FRAMES = 2    # Số frame liên tiếp khớp cùng 1 người mới xác nhận
-CAMERA_WIDTH = 1280
-CAMERA_HEIGHT = 720
-DISPLAY_MAX_WIDTH = 960           # Giảm kích thước ảnh gửi lên UI cho mượt
+CAMERA_WIDTH = 640                # Đủ rõ để nhận diện, nhẹ hơn nhiều so với 1280×720
+CAMERA_HEIGHT = 480
+CAMERA_FPS = 15
+DISPLAY_MAX_WIDTH = 640           # Giảm kích thước ảnh gửi lên UI cho mượt
+
+# Chế độ tự động đánh thức theo chuyển động (máy cấu hình thấp như i5 thế hệ 4)
+AUTO_MONITOR_FPS = 3.0            # Chỉ đọc ~3 frame/giây khi đang giám sát
+MOTION_SAMPLE_WIDTH = 160         # Ảnh thu nhỏ để so sánh chuyển động
+MOTION_SAMPLE_HEIGHT = 120
+MOTION_PIXEL_DELTA = 18           # Chênh lệch mức xám tối thiểu giữa 2 frame
+MOTION_CHANGED_RATIO = 0.005      # Tỉ lệ điểm ảnh thay đổi để coi là có chuyển động
+AUTO_COOLDOWN_SEC = 2.0           # Nghỉ ngắn sau kết quả để không quét lặp cùng người
+AUTO_NO_FACE_GRACE_SEC = 1.5      # Bóng đèn/tiếng động gây chuyển động: dừng quét nhanh nếu không có mặt
+
+PREVIEW_FPS = 10.0                # Trang xem trước / đăng ký: không cần 30 fps
+REGISTER_FPS = 10.0
+RECOGNIZE_FPS = 8.0               # Chỉ detect tối đa ~8 lần/giây khi đã thức
+OPENCV_THREADS = 2                # Tránh OpenCV chiếm hết nhân CPU trên i5 2 nhân/4 luồng
 
 YUNET_MODEL = "face_detection_yunet_2023mar.onnx"
 SFACE_MODEL = "face_recognition_sface_2021dec.onnx"

@@ -29,6 +29,8 @@ class FakeLiveWorker(QObject):
 
     frame_ready = Signal(object)
     status_changed = Signal(str)
+    scanning_started = Signal()
+    scanning_stopped = Signal()
     registered = Signal(object)
     recognized = Signal(object, float, str)
     failed = Signal(str)
@@ -47,6 +49,10 @@ class FakeLiveWorker(QObject):
 
     def start(self):
         self.started = True
+
+    def start_auto_recognition(self, people=None, match_threshold=None, window_sec=None):
+        self.modes.append("auto")
+        self.last_people = list(people or [])
 
     def start_recognition(self, people=None, match_threshold=None, window_sec=None):
         self.modes.append("recognize")
@@ -316,11 +322,11 @@ class GuiSmokeTests(unittest.TestCase):
             "progress",
         ):
             self.assertFalse(hasattr(page, removed), removed)
-        # Phím F9 kích hoạt một phiên nhận diện; Esc hủy quét đăng ký.
+        # Phím F9 vẫn kích hoạt thủ công; Esc hủy quét đăng ký.
         shortcuts = [s.key().toString() for s in w.findChildren(QShortcut)]
         self.assertIn("F9", shortcuts)
         self.assertIn("Esc", shortcuts)
-        self.assertIn("Nhấn F9", page.status_label.text())
+        self.assertIn("Tự động nhận diện", page.status_label.text())
         self.assertEqual(page.mode_pill.text(), "Sẵn sàng")
 
     # --------------------------------------------------------------- đăng ký
@@ -875,10 +881,10 @@ class GuiSmokeTests(unittest.TestCase):
                 self._flush()
                 fake = FakeLiveWorker.created[-1]
                 self.assertTrue(fake.started)
-                # Mở ứng dụng là camera tự bật nhưng chỉ xem trước (không detect),
-                # chờ người dùng nhấn F9 mới nhận diện.
-                self.assertEqual(fake.modes[-1], "preview")
-                self.assertIn("Nhấn F9", w2.recognize_page.status_label.text())
+                # Mở ứng dụng là camera tự bật ở chế độ giám sát chuyển động nhẹ
+                # (không detect khuôn mặt liên tục).
+                self.assertEqual(fake.modes[-1], "auto")
+                self.assertIn("Tự động nhận diện", w2.recognize_page.status_label.text())
                 self.assertEqual(w2.cam_label.text(), "Camera: Đang mở…")
 
                 # Sang trang Thêm người: camera vẫn mở (xem trước), chưa quét.
@@ -936,31 +942,32 @@ class GuiSmokeTests(unittest.TestCase):
         w = self.window
         w._goto("recognize")
         fake = FakeLiveWorker(parent=w)
+        fake.scanning_started.connect(w._on_scanning_started)
         fake.recognized.connect(w._on_recognized)
         w._camera_worker = fake
         w._goto("recognize")
-        # Vào trang Nhận diện chỉ xem trước, chưa detect.
-        self.assertEqual(fake.modes[-1], "preview")
-        self.assertIn("Nhấn F9", w.recognize_page.status_label.text())
+        # Vào trang Nhận diện ở chế độ giám sát chuyển động, chưa detect.
+        self.assertEqual(fake.modes[-1], "auto")
+        self.assertIn("Tự động nhận diện", w.recognize_page.status_label.text())
         self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
 
         person = self._add_person("Nguyễn Văn An", "0912345678")
         calls = self._capture_verify()
-        # Nhấn F9 -> bắt đầu phiên nhận diện.
+        # Nhấn F9 -> bắt đầu phiên nhận diện thủ công.
         w._f9.activated.emit()
         self._flush()
         self.assertEqual(fake.modes[-1], "recognize")
         self.assertEqual(w.recognize_page.mode_pill.text(), "Đang quét")
         self.assertIn("Đang quét", w.recognize_page.status_label.text())
 
-        # Có kết quả -> gọi luồng xác thực hiện có và trở về trạng thái chờ F9.
+        # Có kết quả -> gọi luồng xác thực hiện có và trở về giám sát nhẹ.
         fake.recognized.emit(person, 0.91, "matched")
         self._flush()
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["name"], "Nguyễn Văn An")
         self.assertEqual(w.recognize_page.result_title.text(), "Đang xác thực…")
         self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
-        self.assertIn("Nhấn F9", w.recognize_page.status_label.text())
+        self.assertIn("Tự động nhận diện", w.recognize_page.status_label.text())
         eid, seq = calls[0]["event_id"], calls[0]["seq"]
         w._on_api_done(
             eid,
@@ -979,6 +986,44 @@ class GuiSmokeTests(unittest.TestCase):
         self._flush()
         self.assertEqual(len(calls), 2)
         self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
+        w._camera_worker = None
+
+    def test_motion_wake_scans_automatically_without_pressing_button(self):
+        w = self.window
+        w._goto("recognize")
+        fake = FakeLiveWorker(parent=w)
+        fake.scanning_started.connect(w._on_scanning_started)
+        fake.scanning_stopped.connect(w._on_scanning_stopped)
+        fake.recognized.connect(w._on_recognized)
+        w._camera_worker = fake
+        w._goto("recognize")
+        self.assertEqual(fake.modes[-1], "auto")
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
+
+        person = self._add_person("Nguyễn Văn An", "0912345678")
+        calls = self._capture_verify()
+        # Worker phát hiện chuyển động -> tự bắt đầu quét, không cần F9.
+        fake.scanning_started.emit()
+        self._flush()
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Đang quét")
+        self.assertIn("Đang quét", w.recognize_page.status_label.text())
+
+        # Chuyển động không có khuôn mặt -> worker dừng quét, giao diện về giám sát.
+        fake.scanning_stopped.emit()
+        self._flush()
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
+        self.assertIn("Tự động nhận diện", w.recognize_page.status_label.text())
+
+        # Có người trở lại -> tự quét và nhận diện như bình thường.
+        fake.scanning_started.emit()
+        self._flush()
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Đang quét")
+        fake.recognized.emit(person, 0.92, "matched")
+        self._flush()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["name"], "Nguyễn Văn An")
+        self.assertEqual(w.recognize_page.mode_pill.text(), "Sẵn sàng")
+        self.assertIn("Tự động nhận diện", w.recognize_page.status_label.text())
         w._camera_worker = None
 
 

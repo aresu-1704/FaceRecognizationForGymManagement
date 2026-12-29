@@ -96,7 +96,7 @@ class RecognizePage(QWidget):
     def _reset_camera_placeholder(self) -> None:
         self.camera.clear(
             "Đang mở camera…",
-            "Camera luôn bật. Nhấn F9 để bắt đầu nhận diện.",
+            "Camera luôn bật. Tự động nhận diện khi có người; nhấn F9 để quét ngay.",
         )
 
     # --------------------------------------------------------- trạng thái chung
@@ -114,13 +114,17 @@ class RecognizePage(QWidget):
         self.status_dot.set_color(dot_color)
 
     def set_idle(self) -> None:
-        """Camera vẫn mở nhưng chưa detect; chờ người dùng nhấn F9."""
+        """Camera đang giám sát chuyển động nhẹ, chưa chạy detect khuôn mặt."""
         self.mode_pill.set_state("Sẵn sàng", "muted")
         self.camera.set_badge("Camera đang hoạt động", ACCENT)
-        self._set_status("Camera đang hoạt động. Nhấn F9 để nhận diện.", "#C7D2E5", MUTED)
+        self._set_status(
+            "Camera đang hoạt động. Tự động nhận diện khi có người.",
+            "#C7D2E5",
+            MUTED,
+        )
 
     def set_running(self) -> None:
-        """Đang trong phiên nhận diện sau khi nhấn F9 (không xoá khung hình hiện tại)."""
+        """Đang quét do phát hiện chuyển động hoặc người dùng nhấn F9."""
         self.mode_pill.set_state("Đang quét", "ok")
         self.camera.set_badge("Đang quét khuôn mặt", ACCENT)
         self._set_status("Đang quét khuôn mặt…", "#E8EEF9", SUCCESS)
@@ -132,7 +136,7 @@ class RecognizePage(QWidget):
 
     # -------------------------------------------------------------- nhận từ worker
     def set_status(self, text: str) -> None:
-        if "Nhấn F9" in text:
+        if "Tự động nhận diện" in text or "Nhấn F9" in text:
             self._set_status(text, "#C7D2E5", MUTED)
         else:
             self._set_status(text, "#E8EEF9", ACCENT)

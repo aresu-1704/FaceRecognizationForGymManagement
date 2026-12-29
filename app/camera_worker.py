@@ -1,9 +1,10 @@
 """Luồng camera + nhận diện (chạy nền, không làm treo giao diện).
 
 - ``LiveCameraWorker``: luồng camera **chạy liên tục** cho ứng dụng. Có thể đổi
-  chế độ bất cứ lúc nào (xem trước / nhận diện một lần khi nhấn F9 / quét đăng
-  ký) mà không đóng camera; chế độ xem trước không chạy phát hiện khuôn mặt để
-  tiết kiệm CPU.
+  chế độ bất cứ lúc nào (xem trước / tự đánh thức theo chuyển động / nhận diện
+  thủ công bằng F9 / quét đăng ký) mà không đóng camera; chế độ giám sát chỉ đọc
+  ảnh nhỏ, thưa để phát hiện chuyển động và **không chạy detect khuôn mặt** cho
+  tới khi có người đi vào khung hình.
 - ``CameraWorker``: chế độ một lần (mở camera -> quét -> tắt camera), giữ lại để
   tương thích với tích hợp cũ và test.
 """
@@ -20,11 +21,23 @@ from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage
 
 from app.config import (
+    AUTO_COOLDOWN_SEC,
+    AUTO_MONITOR_FPS,
+    AUTO_NO_FACE_GRACE_SEC,
+    CAMERA_FPS,
     CAMERA_HEIGHT,
     CAMERA_WIDTH,
     DISPLAY_MAX_WIDTH,
     MATCH_THRESHOLD,
+    MOTION_CHANGED_RATIO,
+    MOTION_PIXEL_DELTA,
+    MOTION_SAMPLE_HEIGHT,
+    MOTION_SAMPLE_WIDTH,
+    OPENCV_THREADS,
+    PREVIEW_FPS,
     RECOGNITION_CONFIRM_FRAMES,
+    RECOGNIZE_FPS,
+    REGISTER_FPS,
     REGISTER_MIN_FACE_WIDTH,
     REGISTER_STABLE_FRAMES,
     SFACE_MODEL,
@@ -41,6 +54,7 @@ _COLOR_DANGER = (133, 113, 251)   # đỏ hồng
 
 _REASON_NO_FACE = "no_face"
 _REASON_NO_MATCH = "no_match"
+AUTO_IDLE_STATUS = "Camera đang hoạt động. Tự động nhận diện khi có người."
 
 
 def camera_error_message(camera_index: int) -> str:
@@ -169,10 +183,12 @@ class CameraWorker(QThread):
             self.status_changed.emit(text)
 
     def _publish(self, frame_bgr: np.ndarray, faces: np.ndarray, colors: list[tuple[int, int, int]]) -> None:
-        canvas = frame_bgr.copy()
-        for i, face in enumerate(faces):
-            color = colors[i] if i < len(colors) else _COLOR_NEUTRAL
-            _draw_face_box(canvas, face, color)
+        canvas = frame_bgr
+        if len(faces) > 0:
+            canvas = frame_bgr.copy()
+            for i, face in enumerate(faces):
+                color = colors[i] if i < len(colors) else _COLOR_NEUTRAL
+                _draw_face_box(canvas, face, color)
         self.frame_ready.emit(_to_qimage(canvas))
 
     def _open_capture(self, index: int):
@@ -194,7 +210,7 @@ class CameraWorker(QThread):
                 try:
                     cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
                     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
-                    cap.set(cv2.CAP_PROP_FPS, 30)
+                    cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 except Exception:  # noqa: BLE001 - một số backend không hỗ trợ vài thuộc tính
                     pass
@@ -396,13 +412,17 @@ class LiveCameraWorker(QThread):
     """Luồng camera chạy liên tục, không tự tắt sau mỗi lần quét.
 
     Chế độ hoạt động có thể đổi bất cứ lúc nào từ UI thread:
-    - ``preview``   : chỉ phát khung hình camera, **không chạy phát hiện khuôn
-                      mặt** (trang Nhận diện chờ nhấn F9 / đăng ký chờ bấm nút).
-    - ``recognize`` : một phiên nhận diện do người dùng kích hoạt (F9): phát hiện
-                      khuôn mặt cho tới khi khớp 2 frame liên tiếp hoặc hết thời
-                      gian chờ, phát ``recognized`` rồi tự trở về ``preview``.
-                      Nếu có nhiều khuôn mặt, ưu tiên khuôn mặt lớn nhất (gần
-                      camera nhất).
+    - ``preview``   : chỉ phát khung hình camera thưa, **không chạy phát hiện
+                      khuôn mặt** (trang đăng ký chờ bấm nút / trang khác).
+    - ``auto``      : giám sát chuyển động ở ảnh nhỏ, tần suất thấp (mặc định
+                      ~3 fps). Không gọi model khuôn mặt cho tới khi phát hiện
+                      chuyển động; khi đó tự chuyển sang một phiên ``recognize``
+                      và sau kết quả trở lại ``auto`` (có cooldown ngắn).
+    - ``recognize`` : một phiên nhận diện (tự động sau chuyển động hoặc thủ công
+                      bằng F9): phát hiện khuôn mặt cho tới khi khớp 2 frame liên
+                      tiếp hoặc hết thời gian chờ, phát ``recognized`` rồi trở về
+                      chế độ trước đó (``auto`` hoặc ``preview``). Nếu có nhiều
+                      khuôn mặt, ưu tiên khuôn mặt lớn nhất (gần camera nhất).
     - ``register``  : quét khuôn mặt cho tới khi đủ frame ổn định, phát
                       ``registered`` rồi tự trở về ``preview``.
 
@@ -411,6 +431,8 @@ class LiveCameraWorker(QThread):
 
     frame_ready = Signal(QImage)
     status_changed = Signal(str)
+    scanning_started = Signal()
+    scanning_stopped = Signal()
     registered = Signal(object)
     recognized = Signal(object, float, str)
     failed = Signal(str)
@@ -451,6 +473,13 @@ class LiveCameraWorker(QThread):
         self._recognize_confirm_count = 0
         self._recognize_started_at = 0.0
         self._recognize_best_score = 0.0
+        self._recognize_return_mode = "preview"
+        self._recognize_auto_triggered = False
+
+        # Trạng thái giám sát chuyển động (chỉ worker thread dùng).
+        self._auto_armed = True
+        self._auto_cooldown_until = 0.0
+        self._motion_prev: np.ndarray | None = None
 
     # ------------------------------------------------------------------ API
     def request_stop(self) -> None:
@@ -463,12 +492,41 @@ class LiveCameraWorker(QThread):
             if self._mode != "preview":
                 self._mode = "preview"
                 self._mode_serial += 1
+            self._recognize_return_mode = "preview"
+            self._recognize_auto_triggered = False
+        self._motion_prev = None
+        self._auto_armed = True
+        self._auto_cooldown_until = 0.0
+
+    def start_auto_recognition(
+        self,
+        people: list | None = None,
+        match_threshold: float | None = None,
+        window_sec: float | None = None,
+    ) -> None:
+        """Giám sát chuyển động nhẹ và tự nhận diện khi có người đi vào khung hình."""
+        with self._lock:
+            self._mode = "auto"
+            self._mode_serial += 1
+            self._recognize_return_mode = "preview"
+            self._recognize_auto_triggered = False
+            if people is not None:
+                self._known_people = list(people)
+            if match_threshold is not None:
+                self._match_threshold = float(match_threshold)
+            if window_sec is not None:
+                self._window_sec = float(window_sec)
+        self._motion_prev = None
+        self._auto_armed = True
+        self._auto_cooldown_until = 0.0
 
     def start_registration(self) -> None:
         """Bắt đầu quét khuôn mặt để đăng ký (chỉ khi người dùng bấm nút)."""
         with self._lock:
             self._mode = "register"
             self._mode_serial += 1
+            self._recognize_return_mode = "preview"
+            self._recognize_auto_triggered = False
 
     def start_recognition(
         self,
@@ -476,8 +534,19 @@ class LiveCameraWorker(QThread):
         match_threshold: float | None = None,
         window_sec: float | None = None,
     ) -> None:
-        """Bắt đầu một phiên nhận diện (khi nhấn F9); tự về xem trước sau kết quả."""
+        """Bắt đầu một phiên nhận diện thủ công (F9).
+
+        Nếu đang ở chế độ tự động, sau khi có kết quả sẽ trở lại chế độ tự động;
+        nếu đang xem trước thì trở lại xem trước.
+        """
         with self._lock:
+            if self._mode == "auto" or (
+                self._mode == "recognize" and self._recognize_return_mode == "auto"
+            ):
+                self._recognize_return_mode = "auto"
+            else:
+                self._recognize_return_mode = "preview"
+            self._recognize_auto_triggered = False
             self._mode = "recognize"
             self._mode_serial += 1
             if people is not None:
@@ -518,6 +587,7 @@ class LiveCameraWorker(QThread):
             if self._mode_serial == serial and self._mode != "preview":
                 self._mode = "preview"
                 self._mode_serial += 1
+                self._recognize_return_mode = "preview"
 
     def _emit_status(self, text: str) -> None:
         if text != self._last_status:
@@ -532,10 +602,12 @@ class LiveCameraWorker(QThread):
         self.failed.emit(message)
 
     def _publish(self, frame_bgr: np.ndarray, faces, colors: list[tuple[int, int, int]]) -> None:
-        canvas = frame_bgr.copy()
-        for i, face in enumerate(faces):
-            color = colors[i] if i < len(colors) else _COLOR_NEUTRAL
-            _draw_face_box(canvas, face, color)
+        canvas = frame_bgr
+        if len(faces) > 0:
+            canvas = frame_bgr.copy()
+            for i, face in enumerate(faces):
+                color = colors[i] if i < len(colors) else _COLOR_NEUTRAL
+                _draw_face_box(canvas, face, color)
         self.frame_ready.emit(_to_qimage(canvas))
 
     @staticmethod
@@ -557,7 +629,7 @@ class LiveCameraWorker(QThread):
                 try:
                     cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
                     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
-                    cap.set(cv2.CAP_PROP_FPS, 30)
+                    cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 except Exception:  # noqa: BLE001
                     pass
@@ -590,10 +662,23 @@ class LiveCameraWorker(QThread):
             time.sleep(0.02)
         return None
 
+    @staticmethod
+    def _loop_interval(mode: str) -> float:
+        if mode == "auto":
+            fps = AUTO_MONITOR_FPS
+        elif mode == "recognize":
+            fps = RECOGNIZE_FPS
+        elif mode == "register":
+            fps = REGISTER_FPS
+        else:
+            fps = PREVIEW_FPS
+        return 1.0 / max(1.0, float(fps))
+
     # --------------------------------------------------------------- thread
     def run(self) -> None:
         cap = None
         try:
+            cv2.setNumThreads(OPENCV_THREADS)
             self._emit_status("Đang mở camera…")
             try:
                 engine = FaceEngine(
@@ -633,6 +718,7 @@ class LiveCameraWorker(QThread):
                         break
                     continue
 
+                frame_start = time.monotonic()
                 frame = cv2.flip(raw, 1)
                 mode, serial, people, threshold, window = self._snapshot()
                 if serial != self._seen_serial:
@@ -642,8 +728,18 @@ class LiveCameraWorker(QThread):
                     self._run_live_register(frame, engine, serial)
                 elif mode == "recognize":
                     self._run_live_recognize(frame, engine, serial, people, threshold, window)
+                elif mode == "auto":
+                    self._run_live_auto_monitor(
+                        frame, engine, serial, people, threshold, window
+                    )
                 else:
                     self._run_live_preview(frame)
+
+                # Giới hạn tốc độ vòng lặp theo chế độ để không đọc/stream 30 fps.
+                interval = self._loop_interval(self._snapshot()[0])
+                remaining = interval - (time.monotonic() - frame_start)
+                if remaining > 0.0 and self._cancel.wait(remaining):
+                    break
         except Exception as exc:  # noqa: BLE001 - không để thread chết im lặng
             self.failed.emit(f"Lỗi không mong muốn khi xử lý camera: {exc}")
         finally:
@@ -657,7 +753,66 @@ class LiveCameraWorker(QThread):
     # --------------------------------------------------------------- modes
     def _run_live_preview(self, frame: np.ndarray) -> None:
         # Chỉ phát khung hình, KHÔNG gọi engine.detect để tránh tốn CPU liên tục.
-        self._emit_status("Camera đang hoạt động. Nhấn F9 để nhận diện.")
+        self._emit_status("Camera đang hoạt động.")
+        self._publish(frame, [], [])
+
+    def _detect_motion(self, frame: np.ndarray) -> bool:
+        """So sánh ảnh thu nhỏ với frame trước; rất nhẹ, không dùng model AI."""
+        small = cv2.resize(
+            frame,
+            (MOTION_SAMPLE_WIDTH, MOTION_SAMPLE_HEIGHT),
+            interpolation=cv2.INTER_AREA,
+        )
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        previous = self._motion_prev
+        self._motion_prev = gray
+        if previous is None:
+            return False
+        diff = cv2.absdiff(gray, previous)
+        changed = int(np.count_nonzero(diff >= MOTION_PIXEL_DELTA))
+        return (changed / float(diff.size)) >= MOTION_CHANGED_RATIO
+
+    def _run_live_auto_monitor(
+        self,
+        frame: np.ndarray,
+        engine: FaceEngine,
+        serial: int,
+        people: list,
+        threshold: float,
+        window: float,
+    ) -> None:
+        """Giám sát chuyển động nhẹ; chỉ detect khuôn mặt khi có chuyển động."""
+        now = time.monotonic()
+        motion = self._detect_motion(frame)
+
+        if not self._auto_armed:
+            if now < self._auto_cooldown_until:
+                self._emit_status(AUTO_IDLE_STATUS)
+                self._publish(frame, [], [])
+                return
+            self._auto_armed = True
+            self._auto_cooldown_until = 0.0
+
+        if motion:
+            self._auto_armed = False
+            self._motion_prev = None
+            with self._lock:
+                if (
+                    self._cancel.is_set()
+                    or self._mode != "auto"
+                    or self._mode_serial != serial
+                ):
+                    return
+                self._recognize_return_mode = "auto"
+                self._recognize_auto_triggered = True
+                self._mode = "recognize"
+                self._mode_serial += 1
+                next_serial = self._mode_serial
+            self.scanning_started.emit()
+            self._run_live_recognize(frame, engine, next_serial, people, threshold, window)
+            return
+
+        self._emit_status(AUTO_IDLE_STATUS)
         self._publish(frame, [], [])
 
     def _run_live_register(self, frame: np.ndarray, engine: FaceEngine, serial: int) -> None:
@@ -730,6 +885,25 @@ class LiveCameraWorker(QThread):
         person, score = engine.best_match(embedding, people, match_threshold=threshold)
         return person, score, idx
 
+    def _leave_live_recognition(self, serial: int, *, cooldown: bool) -> str | None:
+        """Rời phiên nhận diện hiện tại; trả về chế độ đích hoặc None nếu phiên đã đổi."""
+        with self._lock:
+            if self._mode != "recognize" or self._mode_serial != serial:
+                return None
+            return_mode = self._recognize_return_mode
+            target = return_mode if return_mode in ("auto", "preview") else "preview"
+            self._mode = target
+            self._mode_serial += 1
+            self._recognize_return_mode = "preview"
+            self._recognize_auto_triggered = False
+        if target == "auto":
+            self._auto_armed = False
+            self._auto_cooldown_until = time.monotonic() + (
+                AUTO_COOLDOWN_SEC if cooldown else 0.0
+            )
+            self._motion_prev = None
+        return target
+
     def _finish_live_recognition(
         self,
         serial: int,
@@ -737,14 +911,11 @@ class LiveCameraWorker(QThread):
         score: float,
         reason: str,
     ) -> None:
-        """Kết thúc phiên F9 hiện tại: về xem trước (ngừng detect) rồi báo kết quả."""
+        """Kết thúc phiên nhận diện: trở về giám sát tự động / xem trước rồi báo kết quả."""
         if self._cancel.is_set():
             return
-        with self._lock:
-            if self._mode != "recognize" or self._mode_serial != serial:
-                return
-            self._mode = "preview"
-            self._mode_serial += 1
+        if self._leave_live_recognition(serial, cooldown=True) is None:
+            return
         self.recognized.emit(person, max(0.0, float(score)), reason)
 
     def _run_live_recognize(
@@ -771,6 +942,16 @@ class LiveCameraWorker(QThread):
         if len(faces) == 0:
             self._recognize_confirm_id = None
             self._recognize_confirm_count = 0
+            if (
+                self._recognize_auto_triggered
+                and (now - self._recognize_started_at) >= AUTO_NO_FACE_GRACE_SEC
+            ):
+                # Chuyển động do bóng/ánh sáng chứ không có người: dừng nhanh, không ghi log.
+                target = self._leave_live_recognition(serial, cooldown=True)
+                if target == "auto":
+                    self.scanning_stopped.emit()
+                    self._publish(frame, faces, colors)
+                return
             if timed_out:
                 self._emit_status("Không phát hiện khuôn mặt trong khung hình.")
                 self._publish(frame, faces, colors)
