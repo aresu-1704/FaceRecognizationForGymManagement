@@ -521,6 +521,47 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertIsNone(page.table.cellWidget(3, 6))
         self.assertEqual(page.table.item(3, 6).text(), "—")
 
+    def test_admin_only_hard_delete_log(self):
+        w = self.window
+        w.db.add_event("recognize", "error", detail="Không phát hiện khuôn mặt")
+        w._refresh_log()
+        w._goto("log")
+        page = w.log_page
+
+        # Chưa đăng nhập: nút xóa nhật ký bị ẩn và gọi thẳng cũng bị chặn.
+        self.assertFalse(page.clear_btn.isVisible())
+        w._prompt_admin_login = lambda: False
+        w._on_clear_log()
+        self._flush()
+        self.assertEqual(len(w.db.list_events()), 1)
+
+        # Đăng nhập admin: nút hiện ra; hủy xác nhận thì giữ nguyên nhật ký.
+        self._login()
+        w._refresh_log()
+        self._flush()
+        self.assertTrue(page.clear_btn.isVisible())
+        self.assertTrue(page.clear_btn.isEnabled())
+        w._confirm = lambda *args: False
+        page.clear_btn.click()
+        self._flush()
+        self.assertEqual(len(w.db.list_events()), 1)
+
+        # Đồng ý: xóa cứng khỏi MongoDB Atlas, không thể khôi phục.
+        w._confirm = lambda *args: True
+        page.clear_btn.click()
+        self._flush()
+        self.assertEqual(w.db.list_events(), [])
+        self.assertEqual(
+            self.mongo_client["facegate_gui_test"]["events"].count_documents({}), 0
+        )
+        self.assertIs(page.stack.currentWidget(), page.empty)
+        self.assertFalse(page.clear_btn.isEnabled())
+
+        # Đăng xuất: nút xóa nhật ký bị ẩn lại.
+        w.logout_admin()
+        self._flush()
+        self.assertFalse(page.clear_btn.isVisible())
+
     # -------------------------------------------------------------- cài đặt
     def test_settings_has_no_manual_api_config_and_saves_camera_settings(self):
         w = self.window

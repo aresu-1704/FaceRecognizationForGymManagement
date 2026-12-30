@@ -335,5 +335,6 @@ class Database:
         return self._events_query({"api_status": {"$in": list(API_EVENT_STATUSES)}}, limit)
 
     def clear_events(self) -> None:
+        """Xóa cứng (vĩnh viễn) toàn bộ sự kiện khỏi collection ``events``."""
         db = self._db()
         db["events"].delete_many({})

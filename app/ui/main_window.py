@@ -318,6 +318,7 @@ class MainWindow(QMainWindow):
             button = self._nav_buttons[key]
             button.setVisible(self._admin)
             button.setToolTip("" if self._admin else "Yêu cầu đăng nhập quản trị.")
+        self.log_page.set_admin(self._admin)
 
     def _prompt_admin_login(self) -> bool:
         dialog = AdminLoginDialog(self)
@@ -1042,10 +1043,15 @@ class MainWindow(QMainWindow):
         self._refresh_people_data()
 
     def _on_clear_log(self) -> None:
+        """Xóa cứng toàn bộ nhật ký khỏi MongoDB Atlas (chỉ admin)."""
+        if not self._ensure_admin():
+            return
         confirmed = self._confirm(
-            "Xóa nhật ký",
-            "Xóa toàn bộ nhật ký đăng ký và nhận diện?\n\nHồ sơ người dùng và cài đặt không bị ảnh hưởng.",
-            "Xóa nhật ký",
+            "Xóa vĩnh viễn nhật ký",
+            "Xóa vĩnh viễn toàn bộ nhật ký đăng ký và nhận diện khỏi cơ sở dữ liệu?\n\n"
+            "Thao tác này là xóa cứng, không thể hoàn tác. "
+            "Hồ sơ người dùng và cài đặt không bị ảnh hưởng.",
+            "Xóa vĩnh viễn",
         )
         if not confirmed:
             return

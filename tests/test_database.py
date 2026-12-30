@@ -104,6 +104,10 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.db.list_events(limit=0), [])
         self.db.clear_events()
         self.assertEqual(self.db.list_events(), [])
+        # Xóa cứng: tài liệu bị xóa hẳn khỏi collection events.
+        self.assertEqual(
+            self.client["facegate_test"]["events"].count_documents({}), 0
+        )
         # ObjectId mới không trùng sự kiện cũ sau khi xóa nhật ký.
         next_id = self.db.add_event("recognize", "error", detail="Mới")
         self.assertRegex(next_id, r"^[0-9a-f]{24}$")

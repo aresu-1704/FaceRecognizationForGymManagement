@@ -59,6 +59,7 @@ class LogPage(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._events: list[Event] = []
+        self._is_admin = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -77,7 +78,11 @@ class LogPage(QWidget):
         self.clear_btn = QPushButton("Xóa nhật ký")
         self.clear_btn.setObjectName("ghost")
         self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_btn.setToolTip(
+            "Xóa vĩnh viễn toàn bộ nhật ký khỏi cơ sở dữ liệu (chỉ admin)."
+        )
         self.clear_btn.setEnabled(False)
+        self.clear_btn.setVisible(False)
         header.addWidget(self.clear_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         outer.addLayout(header)
 
@@ -124,10 +129,19 @@ class LogPage(QWidget):
         self.clear_btn.clicked.connect(lambda: self.clear_requested.emit())
 
     # ------------------------------------------------------------------ data
+    def set_admin(self, is_admin: bool) -> None:
+        """Chỉ hiển thị nút xóa cứng nhật ký khi đã đăng nhập admin."""
+        self._is_admin = bool(is_admin)
+        self.clear_btn.setVisible(self._is_admin)
+        self._update_clear_button()
+
+    def _update_clear_button(self) -> None:
+        self.clear_btn.setEnabled(self._is_admin and bool(self._events))
+
     def set_events(self, events: list[Event]) -> None:
         self._events = list(events)
         count = len(self._events)
-        self.clear_btn.setEnabled(count > 0)
+        self._update_clear_button()
         if count == 0:
             self.subtitle.setText("Chưa có sự kiện nào.")
             self.stack.setCurrentWidget(self.empty)
